@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Card from "@/shared/components/Card";
+import { Button } from "@/shared/components";
 import PricingModal from "@/shared/components/PricingModal";
 
 // NOTE: `export const dynamic` would be ignored here — this file is a client
@@ -55,21 +56,18 @@ export default function PricingSettingsPage() {
   };
 
   return (
-    <div className="max-w-6xl mx-auto p-6 space-y-6">
+    <div className="max-w-5xl mx-auto space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-bold">Pricing Settings</h1>
+          <h2 className="text-2xl font-semibold tracking-tight">Pricing Settings</h2>
           <p className="text-text-muted mt-1">
             Configure pricing rates for cost tracking and calculations
           </p>
         </div>
-        <button
-          onClick={() => setShowModal(true)}
-          className="px-4 py-2 bg-primary text-white rounded hover:bg-primary/90 transition-colors"
-        >
+        <Button icon="edit" onClick={() => setShowModal(true)}>
           Edit Pricing
-        </button>
+        </Button>
       </div>
 
       {/* Quick Stats */}
@@ -78,7 +76,7 @@ export default function PricingSettingsPage() {
           <div className="text-text-muted text-sm uppercase font-semibold">
             Total Models
           </div>
-          <div className="text-2xl font-bold mt-1">
+          <div className="text-2xl font-bold mt-1 tabular-nums">
             {loading ? "..." : getModelCount()}
           </div>
         </Card>
@@ -86,7 +84,7 @@ export default function PricingSettingsPage() {
           <div className="text-text-muted text-sm uppercase font-semibold">
             Providers
           </div>
-          <div className="text-2xl font-bold mt-1">
+          <div className="text-2xl font-bold mt-1 tabular-nums">
             {loading ? "..." : getProviders().length}
           </div>
         </Card>

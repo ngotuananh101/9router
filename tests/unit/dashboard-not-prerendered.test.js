@@ -48,12 +48,11 @@ describe("dashboard layout is server-rendered per request", () => {
     expect(prerenderedDashboard).toEqual([]);
   });
 
-  // /dashboard/settings/pricing sits outside the (dashboard) group. Its page is a
-  // client component, where route config exports are ignored — the opt-out must
-  // live in a server-component layout for that segment.
-  it("declares dynamic = force-dynamic on the out-of-group settings layout", () => {
+  // The pricing page is a client component, where route config exports are
+  // ignored. Keep the opt-out on the server layout for the settings segment.
+  it("declares dynamic = force-dynamic on the settings layout", () => {
     const src = readFileSync(
-      path.join(repoRoot, "src/app/dashboard/settings/layout.js"),
+      path.join(repoRoot, "src/app/(dashboard)/dashboard/settings/layout.js"),
       "utf8",
     );
     expect(src).toMatch(/export\s+const\s+dynamic\s*=\s*["']force-dynamic["']/);
