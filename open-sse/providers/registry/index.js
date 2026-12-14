@@ -157,6 +157,7 @@ import p157 from "./deeprelay.js";
 import p158 from "./qwencloud.js";
 import p159 from "./desearch.js";
 import p160 from "./google-ai-plan.js";
+import p161 from "./chatgpt.js";
 export default [
   p0,
   p999, // fork-only (agentrouter) — see import note above
@@ -312,5 +313,6 @@ export default [
   p158,
   p159,
   p160,
+  p161,
 ];
 

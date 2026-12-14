@@ -70,7 +70,7 @@ export function getClaudeFingerprintDefaults() {
 
 // Codex CLI version seen by OpenAI's backend — single source for the Version /
 // User-Agent identity headers. Bump when the installed codex CLI is upgraded.
-export const CODEX_CLI_VERSION = "0.167.1";
+export const CODEX_CLI_VERSION = "0.177.1";
 
 // Fingerprint defaults for custom OpenAI-compatible nodes: the Codex preset.
 // Returns a fresh object on every call so callers can edit it without mutating the shared constant.
