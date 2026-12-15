@@ -1,4 +1,5 @@
 import { setClaudeCliFallback } from "../utils/claudeCliVersion.js";
+import { setCodexCliFallback } from "../utils/codexCliVersion.js";
 import { platform, arch } from "os";
 // The version and the UA builder live in the MITM module (CJS): it also owns
 // the intercepted-client rewrite, so both layers share one source and cannot
@@ -69,8 +70,11 @@ export function getClaudeFingerprintDefaults() {
 }
 
 // Codex CLI version seen by OpenAI's backend — single source for the Version /
-// User-Agent identity headers. Bump when the installed codex CLI is upgraded.
-export const CODEX_CLI_VERSION = "0.177.1";
+// User-Agent identity headers. Floor only; the live value comes from npm
+// (utils/codexCliVersion.js) and outbound codex_cli_rs/x.y.z headers are
+// rewritten in proxyAwareFetch. Bump when the bundled floor should move.
+export const CODEX_CLI_VERSION = "0.177.4";
+setCodexCliFallback(CODEX_CLI_VERSION);
 
 // Fingerprint defaults for custom OpenAI-compatible nodes: the Codex preset.
 // Returns a fresh object on every call so callers can edit it without mutating the shared constant.
