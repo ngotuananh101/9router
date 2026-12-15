@@ -1,4 +1,4 @@
-import { DashboardLayout } from "@/shared/components";
+import DashboardLayout from "@/shared/components/layouts/DashboardLayout";
 
 // Dashboard HTML must never be prerendered or cached by an intermediary.
 // Every dashboard page reads per-instance state (machineId, DB settings, auth),
