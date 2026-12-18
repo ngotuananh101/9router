@@ -1,18 +1,19 @@
 import { AI_PROVIDERS } from "@/shared/constants/providers";
+import { redactAgentRouterCredentials } from "./agentRouterCredentials.js";
 
 export function usesAwsCredentialForm(provider) {
   return AI_PROVIDERS[provider]?.credentialForm === "aws";
 }
 
 export function toProviderConnectionResponse(connection) {
-  const { apiKey, accessToken, refreshToken, idToken, ...safe } = connection;
+  const { apiKey, accessToken, refreshToken, idToken, ...safe } = redactAgentRouterCredentials(connection, { includeConfigured: true });
 
-  if (!connection.providerSpecificData) {
+  if (!safe.providerSpecificData) {
     return safe;
   }
 
   // Credentials that live inside providerSpecificData must never reach the client.
-  const { sessionToken, opendesignControlKey, dpopJwk, ...providerSpecificData } = connection.providerSpecificData;
+  const { sessionToken, opendesignControlKey, dpopJwk, ...providerSpecificData } = safe.providerSpecificData;
   if (!usesAwsCredentialForm(connection.provider) && opendesignControlKey === undefined && dpopJwk === undefined) {
     return safe;
   }

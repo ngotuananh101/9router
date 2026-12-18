@@ -33,6 +33,7 @@ import { getSyntheticUsage } from "./usage/synthetic.js";
 import { getGoogleAiPlanUsage } from "./usage/google-ai-plan.js";
 import { getDeepRelayUsage } from "./usage/deeprelay.js";
 import { getOpenDesignUsage } from "./usage/opendesign.js";
+import { getAgentRouterUsage } from "./usage/agentrouter.js";
 import {
   getIflowUsage,
   getOllamaUsage,
@@ -47,6 +48,7 @@ import {
  */
 // provider → usage handler (ctx carries every arg each handler needs)
 const USAGE_HANDLERS = {
+  agentrouter: (c) => getAgentRouterUsage(c.providerSpecificData),
   github: (c) => getGitHubUsage(c.accessToken, c.providerSpecificData, c.proxyOptions),
   "gemini-cli": (c) => getGeminiUsage(c.accessToken, c.providerDataWithProjectId, c.proxyOptions),
   "google-ai-plan": (c) => getGoogleAiPlanUsage(c.accessToken, c.proxyOptions),

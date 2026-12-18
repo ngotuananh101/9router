@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getModelAliases, setModelAlias, getCustomModels } from "@/models";
-import { getDisabledModels } from "@/lib/disabledModelsDb";
+import { loadModelAvailability, isChatModelDisabled } from "@/sse/services/modelAvailability.js";
 import { AI_MODELS } from "@/shared/constants/models";
 import { getProviderAlias, ALIAS_TO_ID } from "@/shared/constants/providers";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
@@ -10,14 +10,10 @@ import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 export async function GET() {
   try {
     const modelAliases = await getModelAliases();
-    const disabled = await getDisabledModels();
+    const availability = await loadModelAvailability();
 
     const models = AI_MODELS
-      .filter((m) => {
-        const alias = getProviderAlias(m.provider) || m.provider;
-        const list = disabled[alias] || disabled[m.provider] || [];
-        return !list.includes(m.model);
-      })
+      .filter((m) => !isChatModelDisabled(availability, m))
       .map((m) => {
         const fullModel = `${m.provider}/${m.model}`;
         const providerAlias = getProviderAlias(m.provider) || m.provider;
@@ -53,13 +49,17 @@ export async function GET() {
     // provider-scoped entries and falls back to the generic patterns.
     const seenFull = new Set(models.map((m) => m.fullModel));
     const seenRouted = new Set(models.map((m) => m.routedModel));
-    const customModels = (await getCustomModels()).filter((m) => {
+    const discovered = availability.agentRouterModels.map((model) => ({ ...model, providerAlias: "agentrouter" }));
+    const customModels = [...await getCustomModels(), ...discovered].filter((m) => {
       if (!m?.id || (m.kind || m.type || "llm") !== "llm") return false;
+      if (isChatModelDisabled(availability, { provider: m.providerAlias, model: m.id })) return false;
       if (seenRouted.has(`${m.providerAlias}/${m.id}`)) return false;
       return !seenFull.has(`${m.providerAlias}/${m.id}`);
     });
     for (const m of customModels) {
       const fullModel = `${m.providerAlias}/${m.id}`;
+      if (seenRouted.has(fullModel)) continue;
+      seenRouted.add(fullModel);
       const providerId = ALIAS_TO_ID[m.providerAlias] || m.providerAlias;
       const c = getCapabilitiesForModel(providerId, m.id);
       const thinkingLevels = getThinkingLevels(providerId, m.id);

@@ -1,3 +1,4 @@
+import { enforceModelAvailability, filterAvailableComboMembers, modelAvailabilityFailure } from "../services/modelAvailability.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -76,13 +77,21 @@ export async function handleImageGeneration(request) {
   // Combo expansion: model may be a combo name → run fallback/round-robin across models
   const comboModels = await getComboModels(modelStr);
   if (comboModels) {
+    if (!comboModels.length) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Combo has no models");
+    const available = await filterAvailableComboMembers(comboModels, async (availability, member) => {
+      const { provider, model } = await getModelInfo(member);
+      if (!provider) return false;
+      const target = getImageAdapter(provider)?.resolveTarget?.(model, body)?.modelId;
+      return availability.isDisabled(provider, model) || (!!target && availability.isDisabled(provider, target));
+    });
+    if (available.response) return available.response;
     const comboStrategies = settings.comboStrategies || {};
     const comboStrategy = comboStrategies[modelStr]?.fallbackStrategy || settings.comboStrategy || "fallback";
     const comboStickyLimit = settings.comboStickyRoundRobinLimit;
-    log.info("IMAGE", `Combo "${modelStr}" with ${comboModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+    log.info("IMAGE", `Combo "${modelStr}" with ${available.models.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
     return handleComboChat({
       body,
-      models: comboModels,
+      models: available.models,
       handleSingleModel: (b, m) => handleSingleModelImage(b, m, { wantsStream, binaryOutput, preferredConnectionId, apiKey, endpoint: url.pathname }),
       log,
       comboName: modelStr,
@@ -99,6 +108,13 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
   if (!modelInfo.provider) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid model format");
 
   const { provider, model } = modelInfo;
+  const adapter = getImageAdapter(provider);
+  const additionalModel = adapter?.resolveTarget?.(model, body)?.modelId;
+  const unavailable = await enforceModelAvailability(provider, model, { additionalModel });
+  if (unavailable) return unavailable;
+  const checkModel = adapter?.resolveTarget
+    ? async (target) => modelAvailabilityFailure(await enforceModelAvailability(provider, model, { additionalModel: target }))
+    : undefined;
 
   // noAuth providers — no credential needed
   if (NO_AUTH_PROVIDERS.has(provider)) {
@@ -107,8 +123,9 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       modelInfo: { provider, model },
       credentials: null,
       binaryOutput,
+      checkModel,
     });
-    if (result.success) return result.response;
+    if (result.success || result.modelAvailabilityDenied) return result.response;
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "Image generation failed");
   }
 
@@ -136,7 +153,6 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
 
     // Skip accounts the adapter knows cannot generate images (e.g. ChatGPT Free on codex)
     // without locking them: they stay usable for chat.
-    const adapter = getImageAdapter(provider);
     if (adapter?.canUseCredentials && !adapter.canUseCredentials(refreshedCredentials)) {
       log.info("IMAGE", `[${provider}/${model}] skip connection ${credentials.connectionId.slice(0, 8)}: plan not entitled to image generation`);
       excludeConnectionIds.add(credentials.connectionId);
@@ -151,6 +167,7 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       credentials: refreshedCredentials,
       streamToClient: wantsStream,
       binaryOutput,
+      checkModel,
       onCredentialsRefreshed: async (newCreds) => {
         await updateProviderCredentials(credentials.connectionId, {
           accessToken: newCreds.accessToken,
@@ -179,7 +196,7 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       }
     });
 
-    if (result.success) return result.response;
+    if (result.success || result.modelAvailabilityDenied) return result.response;
 
     const { shouldFallback } = await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model);
 

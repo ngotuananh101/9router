@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import { getDeactivatedProviderIds } from "@/shared/utils/connectionStatus.js";
+import { buildModelGroups } from "@/shared/utils/selectableModels.js";
 
 describe("getDeactivatedProviderIds", () => {
   it("identifies providers with connections where all are isActive === false", () => {
@@ -43,24 +44,24 @@ describe("getDeactivatedProviderIds", () => {
   });
 });
 
-describe("ModelSelectModal source verification for deactivated providers", () => {
-  const fileUrl = new URL("../../src/shared/components/ModelSelectModal.js", import.meta.url);
-  const src = fs.readFileSync(fileUrl, "utf-8");
-
-  it("imports and uses getDeactivatedProviderIds", () => {
-    expect(src).toContain("getDeactivatedProviderIds");
-    expect(src).toContain("deactivatedProviderIds");
+describe("ModelSelectModal catalog for deactivated providers", () => {
+  it("omits paused standard and compatible providers but retains a keyless node", () => {
+    const paused = "openai-compatible-chat-paused";
+    const keyless = "openai-compatible-chat-keyless";
+    const groups = buildModelGroups({
+      allConnections: [{ provider: paused, isActive: false }, { provider: "openai", isActive: false }],
+      providerNodes: [{ id: paused }, { id: keyless }],
+      customModels: [paused, keyless].map((providerAlias) => ({ providerAlias, id: "local-model" })),
+    });
+    expect(groups[paused]).toBeUndefined();
+    expect(groups.openai).toBeUndefined();
+    expect(groups[keyless].models.map(({ id }) => id)).toEqual(["local-model"]);
   });
 
-  it("filters compatibleNodeIds by !deactivatedProviderIds.has(alias)", () => {
-    expect(src).toMatch(/!deactivatedProviderIds\.has\(alias\)/);
-  });
-
-  it("filters providerIdsToShow by !deactivatedProviderIds.has(id)", () => {
-    expect(src).toMatch(/!deactivatedProviderIds\.has\(id\)/);
-  });
-
-  it("fetches /api/providers on modal open", () => {
-    expect(src).toContain('fetch("/api/providers")');
+  it("loads all connections and delegates filtering to the shared picker catalog", () => {
+    const fileUrl = new URL("../../src/shared/components/ModelSelectModal.js", import.meta.url);
+    const src = fs.readFileSync(fileUrl, "utf-8");
+    expect(src).toContain('readJson("/api/providers")');
+    expect(src).toMatch(/return buildModelGroups\(/);
   });
 });

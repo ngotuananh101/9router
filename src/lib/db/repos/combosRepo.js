@@ -71,3 +71,19 @@ export async function deleteCombo(id) {
   const res = db.run(`DELETE FROM combos WHERE id = ?`, [id]);
   return (res?.changes ?? 0) > 0;
 }
+
+// Caller owns the transaction, including deletion of the model or alias.
+export function pruneComboMembers(db, shouldRemove) {
+  const rows = db.all(`SELECT id, name, models FROM combos`);
+  const comboNames = new Set(rows.map(({ name }) => name));
+  const changed = [];
+  const now = new Date().toISOString();
+  for (const row of rows) {
+    const models = JSON.parse(row.models);
+    const remaining = models.filter((member) => !shouldRemove(member, comboNames));
+    if (remaining.length === models.length) continue;
+    db.run(`UPDATE combos SET models = ?, updatedAt = ? WHERE id = ?`, [stringifyJson(remaining), now, row.id]);
+    changed.push(row.name);
+  }
+  return changed;
+}

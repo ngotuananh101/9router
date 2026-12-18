@@ -31,6 +31,7 @@ import { isKeyExpired, keyLimitStatus, formatLimitAmount } from "@/shared/utils/
 import { getCombos } from "@/lib/db/repos/combosRepo.js";
 import { getModelInfo, getComboModels } from "./model.js";
 import { resolveProviderId } from "@/shared/constants/providers.js";
+import { stripWebModelKind } from "@/shared/utils/modelIdentity.js";
 import {
   KEY_ACCESS_COMBO_OWNER,
   KEY_ACCESS_PROVIDER_AS_MODEL_KINDS,
@@ -203,7 +204,7 @@ export async function enforceKeyAccessProvider(ctx, requested, comboModels) {
   const sets = await getAllowSets(ctx);
   const allowed = comboModels
     ? sets.combos.has(lower(requested))
-    : sets.providers.has(lower(resolveProviderId(requested)));
+    : sets.providers.has(lower(resolveProviderId(stripWebModelKind(requested))));
   return allowed ? null : keyAccessDeniedResponse(ctx, requested);
 }
 

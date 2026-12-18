@@ -61,11 +61,14 @@ function stripImageSuffix(model) {
   return model.endsWith(CODEX_MODEL_SUFFIX) ? model.slice(0, -CODEX_MODEL_SUFFIX.length) : model;
 }
 
-function resolveCodexImageModels(model) {
-  if (CODEX_TOOL_IMAGE_MODELS.has(model)) {
-    return { responsesModel: CODEX_IMAGES_MAIN_MODEL, toolModel: model };
+function resolveCodexImageTarget(model, body = {}) {
+  if (hasNativeOutputControls(model, body)) {
+    return { modelId: model, native: hasImageRefs(body) ? "edit" : "generate" };
   }
-  return { responsesModel: stripImageSuffix(model), toolModel: null };
+  if (CODEX_TOOL_IMAGE_MODELS.has(model)) {
+    return { modelId: CODEX_IMAGES_MAIN_MODEL, toolModel: model };
+  }
+  return { modelId: stripImageSuffix(model) };
 }
 
 function hasImageRefs(body) {
@@ -79,18 +82,10 @@ function hasNativeOutputControls(model, body) {
   return CODEX_TOOL_IMAGE_MODELS.has(model)
     && (body.n == null || body.n === 1)
     && (!body.size || body.size === "auto")
-    && (!body.output_format || body.output_format.toLowerCase() === "png")
+    && (!body.output_format || (typeof body.output_format === "string" && body.output_format.toLowerCase() === "png"))
     && (!body.background || ["auto", "opaque"].includes(body.background))
     && (!body.quality || ["auto", "low", "medium", "high"].includes(body.quality))
     && body.output_compression == null;
-}
-
-function shouldUseNativeGeneration(model, body = {}) {
-  return !hasImageRefs(body) && hasNativeOutputControls(model, body);
-}
-
-function shouldUseNativeEdit(model, body = {}) {
-  return hasImageRefs(body) && hasNativeOutputControls(model, body);
 }
 
 function collectImageRefs(body) {
@@ -346,9 +341,11 @@ export default {
   // (upstream returns 400 "Tool choice 'image_generation' must be specified with 'tools' parameter").
   // Unknown plan is allowed so accounts without plan claims keep working.
   canUseCredentials: (creds) => resolveChatgptPlanType(creds) !== "free",
+  resolveTarget: resolveCodexImageTarget,
   buildUrl: (model, creds, body) => {
-    if (shouldUseNativeGeneration(model, body)) return CODEX_IMAGES_GENERATIONS_URL;
-    if (shouldUseNativeEdit(model, body)) return CODEX_IMAGES_EDITS_URL;
+    const { native } = resolveCodexImageTarget(model, body);
+    if (native === "generate") return CODEX_IMAGES_GENERATIONS_URL;
+    if (native === "edit") return CODEX_IMAGES_EDITS_URL;
     return CODEX_RESPONSES_URL;
   },
   buildHeaders: (creds, requestBody) => {
@@ -368,12 +365,12 @@ export default {
     };
   },
   buildBody: (model, body) => {
-    if (shouldUseNativeGeneration(model, body)) return buildNativeGenerationBody(model, body);
-    if (shouldUseNativeEdit(model, body)) return buildNativeEditBody(model, body);
+    const { modelId, native, toolModel } = resolveCodexImageTarget(model, body);
+    if (native === "generate") return buildNativeGenerationBody(modelId, body);
+    if (native === "edit") return buildNativeEditBody(modelId, body);
 
     const refs = collectImageRefs(body);
     const detail = body.image_detail || CODEX_REF_DETAIL;
-    const { responsesModel, toolModel } = resolveCodexImageModels(model);
     const imgTool = { type: "image_generation", output_format: (body.output_format || "png").toLowerCase() };
     if (toolModel) {
       imgTool.action = refs.length > 0 ? "edit" : "generate";
@@ -385,7 +382,7 @@ export default {
     // Omit it so GPT Image 2.6 uses its supported upstream default.
     if (body.background && body.background !== "") imgTool.background = body.background;
     return {
-      model: responsesModel,
+      model: modelId,
       instructions: "",
       input: [{ type: "message", role: "user", content: buildContent(body.prompt, refs, detail) }],
       tools: [imgTool],

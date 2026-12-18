@@ -63,10 +63,13 @@ export async function fetchEdgeTtsVoices() {
   return voices;
 }
 
+const resolveTarget = (model) => ({ modelId: model || "vi-VN-HoaiMyNeural" });
+
 export default {
   noAuth: true,
+  resolveTarget,
   async synthesize(text, model) {
-    const voiceId = model || "vi-VN-HoaiMyNeural";
+    const { modelId: voiceId } = resolveTarget(model);
     let token = await getToken();
     let res = await ttsRequest(text, voiceId, token);
 

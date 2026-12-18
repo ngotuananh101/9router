@@ -846,6 +846,7 @@ export function parseQuotaData(provider, data) {
         }
         break;
 
+      case "agentrouter":
       case "minimax-code":
       case "minimax-code-global":
         // Service already returns dashboard-shaped rows: a credits balance

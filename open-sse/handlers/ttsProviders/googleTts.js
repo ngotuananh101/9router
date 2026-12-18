@@ -19,10 +19,13 @@ async function getToken() {
   return cache.token;
 }
 
+const resolveTarget = (model) => ({ modelId: model || "en" });
+
 export default {
   noAuth: true,
+  resolveTarget,
   async synthesize(text, model) {
-    const lang = model || "en";
+    const { modelId: lang } = resolveTarget(model);
     const token = await getToken();
     const cleanText = text.replace(/[@^*()\\/\-_+=><"'\u201c\u201d\u3010\u3011]/g, " ").replaceAll(", ", ". ");
     const rpcId = "jQ1olc";

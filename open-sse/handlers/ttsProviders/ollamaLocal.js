@@ -5,34 +5,23 @@ const DEFAULT_MODEL = "phonon:multilingual";
 const DEFAULT_VOICE = "default";
 const KNOWN_PHONON_VOICES = new Set(["default", "zoey", "easton", "freya"]);
 
+function resolveTarget(model) {
+  const [first, ...voice] = String(model || "").split("/").filter(Boolean);
+  if (voice.length) return { modelId: first, voiceId: voice.join("/") };
+  if (first?.startsWith("phonon")) return { modelId: first, voiceId: DEFAULT_VOICE };
+  return { modelId: DEFAULT_MODEL, voiceId: first || DEFAULT_VOICE };
+}
+
 export default {
-  async synthesize(text, model, credentials, responseFormat = "mp3") {
+  resolveTarget,
+  async synthesize(text, model, credentials, responseFormat = "mp3", { checkModel } = {}) {
     const rawHost = resolveOllamaLocalHost(credentials);
     const host = String(rawHost)
       .replace(/\/+$/, "")
       .replace(/\/v1\/audio\/speech$/, "")
       .replace(/\/v1$/, "");
 
-    let ttsModel = DEFAULT_MODEL;
-    let voice = DEFAULT_VOICE;
-
-    if (model) {
-      const parts = String(model).split("/").filter(Boolean);
-      if (parts.length >= 2) {
-        ttsModel = parts[0];
-        voice = parts.slice(1).join("/");
-      } else if (parts.length === 1) {
-        const val = parts[0];
-        if (val.startsWith("phonon")) {
-          ttsModel = val;
-          voice = DEFAULT_VOICE;
-        } else {
-          // If val does not start with phonon, treat it as a voice name with default model
-          ttsModel = DEFAULT_MODEL;
-          voice = val;
-        }
-      }
-    }
+    let { modelId: ttsModel, voiceId: voice } = resolveTarget(model);
 
     // Ollama /v1/audio/speech natively supports "wav" or "pcm".
     // If client requested "mp3" or "json" (or unspecified), request "wav" from Ollama.
@@ -78,6 +67,8 @@ export default {
         }
 
         if (altModel) {
+          const denied = await checkModel?.(altModel);
+          if (denied) return denied;
           const retryModelRes = await fetch(`${host}/v1/audio/speech`, {
             method: "POST",
             headers,

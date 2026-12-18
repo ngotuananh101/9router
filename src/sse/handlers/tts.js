@@ -1,3 +1,5 @@
+import { enforceModelAvailability, filterAvailableComboMembers, modelAvailabilityFailure } from "../services/modelAvailability.js";
+import { resolveTtsModel } from "open-sse/handlers/ttsProviders/index.js";
 import {
   extractApiKey, isValidApiKey,
   getProviderCredentials, markAccountUnavailable, clearAccountError,
@@ -52,13 +54,20 @@ export async function handleTts(request) {
   // Combo expansion: model may be a combo name → run fallback/round-robin across models
   const comboModels = await getComboModels(modelStr);
   if (comboModels) {
+    if (!comboModels.length) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Combo has no models");
+    const available = await filterAvailableComboMembers(comboModels, async (availability, member) => {
+      const { provider, model } = await getModelInfo(member);
+      return !!provider && (availability.isDisabled(provider, model) ||
+        availability.isDisabled(provider, await resolveTtsModel(provider, model, ttsOptions(provider, body))));
+    });
+    if (available.response) return available.response;
     const comboStrategies = settings.comboStrategies || {};
     const comboStrategy = comboStrategies[modelStr]?.fallbackStrategy || settings.comboStrategy || "fallback";
     const comboStickyLimit = settings.comboStickyRoundRobinLimit;
-    log.info("TTS", `Combo "${modelStr}" with ${comboModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+    log.info("TTS", `Combo "${modelStr}" with ${available.models.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
     return handleComboChat({
       body,
-      models: comboModels,
+      models: available.models,
       handleSingleModel: (b, m) => handleSingleModelTts(b, m, responseFormat, language, style),
       log,
       comboName: modelStr,
@@ -70,17 +79,27 @@ export async function handleTts(request) {
   return handleSingleModelTts(body, modelStr, responseFormat, language, style);
 }
 
+function ttsOptions(provider, body) {
+  // Preserve the adapter options used by the credentialed path.
+  return CREDENTIALED_PROVIDERS.has(provider) && provider !== "ollama-local" ? body : undefined;
+}
+
 async function handleSingleModelTts(body, modelStr, responseFormat, language, style) {
   const modelInfo = await getModelInfo(modelStr);
   if (!modelInfo.provider) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid model format");
 
   const { provider, model } = modelInfo;
+  const additionalModel = await resolveTtsModel(provider, model, ttsOptions(provider, body));
+  const unavailable = await enforceModelAvailability(provider, model, { additionalModel });
+  if (unavailable) return unavailable;
+  const checkModel = async (target) => modelAvailabilityFailure(await enforceModelAvailability(provider, target));
+  const coreArgs = { provider, model, input: body.input, responseFormat, language, style, checkModel };
   log.info("ROUTING", `Provider: ${provider}, Voice: ${model}`);
 
   // noAuth providers — no credential needed
   if (!CREDENTIALED_PROVIDERS.has(provider)) {
-    const result = await handleTtsCore({ provider, model, input: body.input, responseFormat, language, style });
-    if (result.success) return result.response;
+    const result = await handleTtsCore(coreArgs);
+    if (result.success || result.modelAvailabilityDenied) return result.response;
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "TTS failed");
   }
 
@@ -102,8 +121,8 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
       }
       if (excludeConnectionIds.size === 0) {
         if (provider === "ollama-local") {
-          const result = await handleTtsCore({ provider, model, input: body.input, credentials: null, responseFormat, language, style });
-          if (result.success) return result.response;
+          const result = await handleTtsCore({ ...coreArgs, credentials: null });
+          if (result.success || result.modelAvailabilityDenied) return result.response;
           return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "TTS failed");
         }
         return errorResponse(HTTP_STATUS.BAD_REQUEST, `No credentials for provider: ${provider}`);
@@ -113,7 +132,8 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
 
     log.info("AUTH", `\x1b[32mUsing ${provider} account: ${credentials.connectionName}\x1b[0m`);
 
-    const result = await handleTtsCore({ provider, model, input: body.input, credentials, responseFormat, language, style, options: body });
+    const result = await handleTtsCore({ ...coreArgs, credentials, options: body });
+    if (result.modelAvailabilityDenied) return result.response;
 
     if (result.success) {
       await clearAccountError(credentials.connectionId, credentials, model);

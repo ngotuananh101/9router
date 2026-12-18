@@ -43,17 +43,10 @@ describe("deepseek-v4-1-flash capabilities (#4293)", () => {
 });
 
 // ── #4244 LIVE_CATALOG_PROVIDERS includes zed ────────────────────────────
-// ModelSelectModal.js is JSX so we cannot import it in Vitest without a
-// JSX transform.  Read the source text and verify the constant definition
-// directly — this is reliable and does not require a full React setup.
-
 import fs from "fs";
-import { LIVE_CATALOG_PROVIDERS } from "@/shared/utils/selectableModels.js";
+import { fetchDashboardCatalogInputs, LIVE_CATALOG_PROVIDERS } from "@/shared/utils/providerModelCatalog.js";
 
-// #4244 added zed to the picker's live-catalog list. That list now lives in
-// selectableModels so the Combo picker, the CLI-tool cards and
-// /api/providers/[id]/models share one definition; this guards the same intent
-// without pinning it to a string inside ModelSelectModal.
+// Keep Zed on the same live discovery path as the other dashboard providers.
 describe("LIVE_CATALOG_PROVIDERS includes zed (#4244)", () => {
   let src;
   beforeAll(() => {
@@ -71,13 +64,18 @@ describe("LIVE_CATALOG_PROVIDERS includes zed (#4244)", () => {
     );
   });
 
-  it("the picker imports the shared list instead of declaring its own", () => {
-    expect(src).toContain('LIVE_CATALOG_PROVIDERS');
+  it("the picker delegates live discovery to the shared loader", () => {
+    expect(src).toMatch(/await fetchDashboardCatalogInputs\(/);
     expect(src).not.toMatch(/const LIVE_CATALOG_PROVIDERS\s*=\s*\[/);
   });
 
-  it("zedModels hook call is present in the file", () => {
-    expect(src).toContain("zedModels");
-    expect(src).toContain("zedConnectionIds");
+  it("loads live Zed models for connected accounts", async () => {
+    const model = { id: "zed-model", name: "Zed Model" };
+    const catalogs = await fetchDashboardCatalogInputs([{ provider: "zed", id: "zed-account" }], {
+      fetcher: async (url) => url === "/api/providers/zed-account/models"
+        ? Response.json({ models: [model] })
+        : Response.json({}, { status: 404 }),
+    });
+    expect(catalogs.liveModels.zed).toEqual([model]);
   });
 });

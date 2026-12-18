@@ -16,6 +16,7 @@ const AUDIO_TYPES = new Map([
 ]);
 
 export default {
+  resolveTarget: () => ({ modelId: defaultModel }),
   async synthesize(text, model, credentials, responseFormat, { language, options = {} } = {}) {
     if (!credentials?.apiKey) {
       return createErrorResult(HTTP_STATUS.UNAUTHORIZED, "A Grok API key is required for speech synthesis");

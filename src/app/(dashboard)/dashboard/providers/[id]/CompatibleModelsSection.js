@@ -3,9 +3,9 @@
 import { useState } from "react";
 import PropTypes from "prop-types";
 import { Button } from "@/shared/components";
-import { getProviderCustomModelRows } from "@/shared/utils/providerCustomModels";
-function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias, onTest, testResult, isTesting }) {
-  const testStatus = testResult ? (testResult.ok ? "ok" : "error") : null;
+
+function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias, onTest, testResult, isTesting, disabled, onToggle }) {
+  const testStatus = !disabled && testResult ? (testResult.ok ? "ok" : "error") : null;
   const borderColor = testStatus === "ok"
     ? "border-green-500/40"
     : testStatus === "error"
@@ -27,7 +27,7 @@ function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias,
         {testStatus === "ok" ? "check_circle" : testStatus === "error" ? "cancel" : "smart_toy"}
       </span>
       <div className="flex-1 min-w-0">
-        <p className="text-sm font-medium truncate">{modelId}</p>
+        <p className="text-sm font-medium truncate">{modelId}{disabled && <span className="ml-2 text-xs text-text-muted">Disabled</span>}</p>
         <div className="flex items-center gap-1 mt-1">
           <code className="text-xs text-text-muted font-mono bg-sidebar px-1.5 py-0.5 rounded">{fullModel}</code>
           <div className="relative group/btn">
@@ -65,6 +65,15 @@ function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias,
         )}
       </div>
       <button
+        type="button"
+        onClick={onToggle}
+        className="p-1 rounded text-text-muted hover:bg-sidebar hover:text-primary"
+        aria-label={disabled ? "Enable model" : "Disable model"}
+        title={disabled ? "Enable model" : "Disable model"}
+      >
+        <span aria-hidden="true" className="material-symbols-outlined text-sm">{disabled ? "restart_alt" : "block"}</span>
+      </button>
+      <button
         onClick={onDeleteAlias}
         className="p-1 hover:bg-red-50 rounded text-red-500"
         title="Remove model"
@@ -75,7 +84,7 @@ function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias,
   );
 }
 
-export default function CompatibleModelsSection({ providerStorageAlias, providerDisplayAlias, modelAliases, customModels, copied, onCopy, onDeleteAlias, onAddCustomModel, onDeleteCustomModel, connections, isAnthropic }) {
+export default function CompatibleModelsSection({ providerStorageAlias, providerDisplayAlias, models, copied, onCopy, onDeleteAlias, onAddCustomModel, onDeleteCustomModel, connections, isAnthropic, isModelDisabled, onEnableModel, onDisableModel }) {
   const [newModel, setNewModel] = useState("");
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -102,17 +111,10 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
     }
   };
 
-  const allModels = getProviderCustomModelRows({
-    customModels,
-    modelAliases,
-    providerAlias: providerStorageAlias,
-    type: "llm",
-  });
-
   const handleAdd = async () => {
     if (!newModel.trim() || adding) return;
     const modelId = newModel.trim();
-    if (allModels.some((model) => model.id === modelId)) {
+    if (models.some((model) => model.id === modelId)) {
       alert("Model already exists for this provider.");
       return;
     }
@@ -141,16 +143,16 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
         alert(data.error || "Failed to import models");
         return;
       }
-      const models = data.models || [];
-      if (models.length === 0) {
+      const discoveredModels = data.models || [];
+      if (discoveredModels.length === 0) {
         alert("No models returned from /models.");
         return;
       }
       let importedCount = 0;
-      for (const model of models) {
+      for (const model of discoveredModels) {
         const modelId = model.id || model.name || model.model;
         if (!modelId) continue;
-        if (allModels.some((entry) => entry.id === modelId)) continue;
+        if (models.some((entry) => entry.id === modelId)) continue;
         await onAddCustomModel(modelId);
         importedCount += 1;
       }
@@ -199,9 +201,9 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
         </p>
       )}
 
-      {allModels.length > 0 && (
+      {models.length > 0 && (
         <div className="flex flex-col gap-3">
-          {allModels.map(({ id, alias, source }) => (
+          {models.map(({ id, alias, source }) => (
             <CompatibleModelRow
               key={`${source}-${providerStorageAlias}/${id}`}
               modelId={id}
@@ -209,7 +211,9 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
               copied={copied}
               onCopy={onCopy}
               onDeleteAlias={() => source === "custom" ? onDeleteCustomModel(id) : onDeleteAlias(alias)}
-              onTest={connections.length > 0 ? () => handleTestModel(id) : undefined}
+              onTest={canImport && !isModelDisabled(id) ? () => handleTestModel(id) : undefined}
+              disabled={isModelDisabled(id)}
+              onToggle={() => isModelDisabled(id) ? onEnableModel(id) : onDisableModel(id)}
               testResult={modelTestResults[id]}
               isTesting={testingModelId === id}
             />
@@ -223,8 +227,10 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
 CompatibleModelsSection.propTypes = {
   providerStorageAlias: PropTypes.string.isRequired,
   providerDisplayAlias: PropTypes.string.isRequired,
-  modelAliases: PropTypes.object.isRequired,
-  customModels: PropTypes.arrayOf(PropTypes.object),
+  models: PropTypes.arrayOf(PropTypes.object).isRequired,
+  isModelDisabled: PropTypes.func.isRequired,
+  onEnableModel: PropTypes.func.isRequired,
+  onDisableModel: PropTypes.func.isRequired,
   copied: PropTypes.string,
   onCopy: PropTypes.func.isRequired,
   onDeleteAlias: PropTypes.func.isRequired,

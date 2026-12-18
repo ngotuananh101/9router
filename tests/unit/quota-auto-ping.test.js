@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("open-sse/index.js", () => ({}), { virtual: true });
 
+const { enforceModelAvailability } = vi.hoisted(() => ({ enforceModelAvailability: vi.fn() }));
+vi.mock("@/sse/services/modelAvailability.js", () => ({ enforceModelAvailability }));
+
 vi.mock("@/lib/localDb", () => ({
   getSettings: vi.fn(),
   getProviderConnections: vi.fn(),
@@ -83,6 +86,7 @@ describe("quota auto-ping", () => {
   beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
+    enforceModelAvailability.mockResolvedValue(null);
     vi.useRealTimers();
     delete global.__quotaAutoPing;
 
@@ -108,6 +112,21 @@ describe("quota auto-ping", () => {
     });
     state = { running: false, resetCache: {}, failureCache: {} };
     vi.setSystemTime(new Date("2026-01-01T12:00:00.000Z"));
+  });
+
+  it("does not send a scheduled ping to a disabled Claude model", async () => {
+    deps.getSettings.mockResolvedValue({ claudeAutoPing: { connections: { "claude-1": true } } });
+    deps.getProviderConnections.mockImplementation(async ({ provider }) => provider === "claude"
+      ? [{ id: "claude-1", provider, authType: "oauth", accessToken: "token" }]
+      : []);
+    getClaudeUsage.mockResolvedValue({ quotas: { "session (5h)": { resetAt: "2026-01-01T12:00:00.000Z" } } });
+    enforceModelAvailability.mockResolvedValue(new Response(null, { status: 403 }));
+
+    await runQuotaAutoPingTick(deps, state);
+
+    expect(enforceModelAvailability).toHaveBeenCalledWith("claude", "claude-haiku-4-5-20251001");
+    expect(deps.proxyAwareFetch).not.toHaveBeenCalled();
+    expect(deps.updateProviderConnection).not.toHaveBeenCalled();
   });
 
   it("does not ping Codex when setting is absent", async () => {

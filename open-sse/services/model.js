@@ -107,18 +107,16 @@ export async function getModelInfoCore(modelStr, aliasesOrGetter) {
       ? await aliasesOrGetter()
       : aliasesOrGetter;
 
-  // Resolve alias
-  const resolved =
-    resolveModelAliasFromMap(parsed.model, aliases) ||
-    resolveModelAliasFromMap(parsed.model, BUILTIN_MODEL_ALIASES);
-  if (resolved) {
-    return resolved;
-  }
+  return resolveBareModel(parsed.model, aliases);
+}
 
-  // Fallback: infer provider from model name prefix
-  return {
-    provider: inferProviderFromModelName(parsed.model),
-    model: parsed.model,
+// Synchronous so transactional cleanup can use the same alias and inference rules.
+export function resolveBareModel(model, aliases, normalizedAlias = model) {
+  const resolveAlias = (name) => resolveModelAliasFromMap(name, aliases) ||
+    resolveModelAliasFromMap(name, BUILTIN_MODEL_ALIASES);
+  return resolveAlias(model) || (normalizedAlias !== model && resolveAlias(normalizedAlias)) || {
+    provider: inferProviderFromModelName(model),
+    model,
   };
 }
 

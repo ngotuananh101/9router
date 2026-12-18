@@ -26,6 +26,7 @@ export default {
   category: "apikey",
   authType: "apikey",
   authModes: ["apikey"],
+  features: { usage: true, usageApikey: true },
   transport: {
     baseUrl: "https://agentrouter.org/v1/messages",
     format: "claude",

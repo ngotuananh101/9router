@@ -1,3 +1,4 @@
+import { enforceModelAvailability } from "../services/modelAvailability.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -97,6 +98,8 @@ export async function handleSystemone(request) {
   // Per-key access control: checked before any credential lookup.
   const keyAccessDenied = await enforceKeyAccessResolved(await getKeyAccessContext(request), modelStr, provider, model);
   if (keyAccessDenied) return keyAccessDenied;
+  const unavailable = await enforceModelAvailability(provider, model, { additionalModel: customUpstreamModelId });
+  if (unavailable) return unavailable;
 
   if (modelStr !== `${provider}/${model}`) {
     log.info("ROUTING", `${modelStr} → ${provider}/${model}`);

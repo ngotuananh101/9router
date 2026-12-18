@@ -560,6 +560,11 @@ export async function handleComboChat({
       let retryAfter = null;
       try {
         const errorBody = await result.clone().json();
+        // Dispatch-time policy can reject a model this combo could not prefilter.
+        if (result.status === 403 && errorBody?.error?.code === "model_disabled") {
+          if (!requestScopedResult) requestScopedResult = result;
+          continue;
+        }
         errorText = errorBody?.error?.message || errorBody?.error || errorBody?.message || errorText;
         retryAfter = errorBody?.retryAfter || null;
       } catch {

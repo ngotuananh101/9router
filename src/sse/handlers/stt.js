@@ -1,3 +1,4 @@
+import { enforceModelAvailability } from "../services/modelAvailability.js";
 import {
   extractApiKey, isValidApiKey,
   getProviderCredentials, markAccountUnavailable, clearAccountError,
@@ -68,6 +69,8 @@ export async function handleStt(request) {
   // Per-key access control: checked before any credential lookup.
   const keyAccessDenied = await enforceKeyAccessResolved(await getKeyAccessContext(request), modelStr, provider, model);
   if (keyAccessDenied) return keyAccessDenied;
+  const unavailable = await enforceModelAvailability(provider, model);
+  if (unavailable) return unavailable;
 
   log.info("ROUTING", `Provider: ${provider}, Model: ${model}`);
 

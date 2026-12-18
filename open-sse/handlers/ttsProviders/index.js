@@ -32,15 +32,7 @@ export function getTtsAdapter(provider) {
   return SPECIAL_ADAPTERS[provider] || null;
 }
 
-// Generic config-driven dispatcher (uses ttsConfig.format)
-export async function synthesizeViaConfig(provider, text, model, credentials, options) {
-  const { AI_PROVIDERS } = await import("@/shared/constants/providers");
-  const cfg = AI_PROVIDERS[provider]?.ttsConfig;
-  if (!cfg) return null;
-  const handler = FORMAT_HANDLERS[cfg.format];
-  if (!handler) return null;
-  const apiKey = credentials?.apiKey;
-  if (cfg.authType !== "none" && !apiKey) throw new Error(`${provider} API key required`);
+async function resolveConfiguredTarget(provider, cfg, model, options) {
   const { PROVIDER_MODELS } = await import("open-sse/config/providerModels.js");
   const ttsModels = (PROVIDER_MODELS[provider] || []).filter(m => (m.kind || m.type) === "tts");
   // Some config-driven providers declare their models only in ttsConfig.models
@@ -49,7 +41,27 @@ export async function synthesizeViaConfig(provider, text, model, credentials, op
   if (!ttsModels.length && Array.isArray(cfg.models)) ttsModels.push(...cfg.models);
   const defaultModel = ttsModels[0]?.id || "";
   const bodyVoice = typeof options?.voice === "string" ? options.voice : "";
-  const { modelId, voiceId } = parseModelVoice(model, defaultModel, bodyVoice, ttsModels);
+  return parseModelVoice(model, defaultModel, bodyVoice, ttsModels);
+}
+
+// Resolve the same model and voice used by the adapter, without dispatching.
+export async function resolveTtsModel(provider, model, options) {
+  const adapter = getTtsAdapter(provider);
+  if (adapter) return adapter.resolveTarget?.(model, options)?.modelId ?? model;
+  const { AI_PROVIDERS } = await import("@/shared/constants/providers");
+  const cfg = AI_PROVIDERS[provider]?.ttsConfig;
+  return cfg ? (await resolveConfiguredTarget(provider, cfg, model, options)).modelId : model;
+}
+
+// Generic config-driven dispatcher (uses ttsConfig.format)
+export async function synthesizeViaConfig(provider, text, model, credentials, options) {
+  const { AI_PROVIDERS } = await import("@/shared/constants/providers");
+  const cfg = AI_PROVIDERS[provider]?.ttsConfig;
+  const handler = FORMAT_HANDLERS[cfg?.format];
+  if (!handler) return null;
+  const apiKey = credentials?.apiKey;
+  if (cfg.authType !== "none" && !apiKey) throw new Error(`${provider} API key required`);
+  const { modelId, voiceId } = await resolveConfiguredTarget(provider, cfg, model, options);
   return handler({ baseUrl: cfg.baseUrl, apiKey, text, modelId, voiceId });
 }
 

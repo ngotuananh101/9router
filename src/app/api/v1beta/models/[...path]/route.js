@@ -1,3 +1,4 @@
+import { enforceModelAvailability } from "@/sse/services/modelAvailability.js";
 import { handleChat } from "@/sse/handlers/chat.js";
 import {
   clearAccountError,
@@ -249,6 +250,8 @@ async function forwardGeminiNativeRequest(request, body, model, action) {
   // so restricted keys are checked here, before any credential lookup.
   const keyAccessDenied = await enforceKeyAccessResolved(await getKeyAccessContext(request), model, "gemini", modelId);
   if (keyAccessDenied) return keyAccessDenied;
+  const unavailable = await enforceModelAvailability("gemini", modelId);
+  if (unavailable) return unavailable;
   const excludeConnectionIds = new Set();
   const bodyText = JSON.stringify(body);
   let lastError = null;

@@ -5,14 +5,18 @@ import { parseModelVoice, responseToBase64 } from "./_base.js";
 const { baseUrl, defaultModel, headers } = PROVIDER_MEDIA.openrouter.ttsConfig;
 const { voices } = TTS_MODELS_CONFIG.openrouter;
 
+function resolveTarget(model) {
+  // OpenRouter model IDs already contain a slash: vendor/model[/voice].
+  const [vendor, slug] = model?.split("/", 2) || [];
+  const namespacedModel = vendor && slug ? `${vendor}/${slug}` : defaultModel;
+  return parseModelVoice(model, defaultModel, "", [namespacedModel]);
+}
+
 export default {
+  resolveTarget,
   async synthesize(text, model, credentials, responseFormat, { options = {} } = {}) {
     if (!credentials?.apiKey) throw new Error("No OpenRouter API key configured");
-
-    // OpenRouter model IDs already contain a slash: vendor/model[/voice].
-    const [vendor, slug] = model?.split("/", 2) || [];
-    const namespacedModel = vendor && slug ? `${vendor}/${slug}` : defaultModel;
-    const { modelId, voiceId } = parseModelVoice(model, defaultModel, "", [namespacedModel]);
+    const { modelId, voiceId } = resolveTarget(model);
     const voice = voiceId || options.voice || voices[modelId]?.[0]?.id;
     const format = responseFormat === "json" ? "mp3" : responseFormat;
 

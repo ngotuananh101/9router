@@ -1,13 +1,6 @@
-import { applyQoderModelNames } from "@/shared/utils/providerCustomModels";
-// Model-set resolution for dashboard callers that need "the models a user can
-// currently route to". The rules mirror ModelSelectModal's picker memo (kept in
-// sync by hand for now — adopting this module there is the follow-up that would
-// make it a single source). Promoting them out of the CLI tool card is what
-// stops "Add All Active Models" from drifting away from the picker: anything
-// the picker knows from runtime data (no-auth free providers, user aliases,
-// registered custom models, live per-account catalogs, disabled models) used to
-// be invisible to other callers.
-import { getModelsByProviderId, getModelKind } from "@/shared/constants/models";
+import { getModelKind } from "@/shared/constants/models";
+import { normalizeModelId } from "@/shared/utils/modelIdentity.js";
+import { providerModelBlockSet, resolveProviderCatalog, resolveProviderModelRows } from "@/shared/utils/providerModelCatalog.js";
 import {
   OAUTH_PROVIDERS,
   APIKEY_PROVIDERS,
@@ -33,14 +26,7 @@ export const PROVIDER_ORDER = [
 export const NO_AUTH_PROVIDER_IDS = Object.keys(AI_PROVIDERS)
   .filter((id) => AI_PROVIDERS[id].noAuth && !AI_PROVIDERS[id].hidden);
 
-// Providers with per-account live catalogs via /api/providers/[id]/models.
-// Static registry stays as fallback when live fetch fails or is empty.
-// zed added in #4244: its backend customResolver already returns live models
-// but the frontend omitted it, hiding Zed entirely from the Combo picker.
-// Providers with per-account live catalogs via /api/providers/[id]/models.
-// Single source of truth: ModelSelectModal and the CLI-tool cards import this, so a
-// provider supported by that route cannot be missing from just one picker.
-export const LIVE_CATALOG_PROVIDERS = ["cursor", "cline", "clinepass", "zed", "claude", "commandcode"];
+export { LIVE_CATALOG_PROVIDERS } from "@/shared/utils/providerModelCatalog.js";
 
 /**
  * Capabilities carried by a live catalog row, when the provider reports any.
@@ -73,43 +59,23 @@ export const liveModelCaps = (model) => {
 export const TYPED_KINDS = new Set(["image", "tts", "stt", "embedding", "imageToText", "systemone"]);
 
 export function buildStandardProviderModels({ alias, hardcodedModels, customModels, modelAliases, kindFilter }) {
-  const typed = TYPED_KINDS.has(kindFilter);
-  const catalog = typed
-    ? hardcodedModels.filter((m) => getModelKind(m) === kindFilter)
-    : hardcodedModels;
-  const catalogIds = new Set(catalog.map((m) => m.id));
-  // Aliases carry no kind. In the chat picker, providers with a catalog only
-  // expose aliases whose name is the model ID (the old Add Model pattern).
-  const aliasModels = typed ? [] : Object.entries(modelAliases).flatMap(([name, value]) => {
-    if (!value.startsWith(`${alias}/`)) return [];
-    const id = value.slice(alias.length + 1);
-    if (catalogIds.has(id) || (catalog.length > 0 && name !== id)) return [];
-    return [{ id, name, value, isCustom: true }];
+  const { builtIn: catalog, custom: extras } = resolveProviderModelRows({
+    catalog: hardcodedModels,
+    alias,
+    customModels,
+    modelAliases,
+    kind: TYPED_KINDS.has(kindFilter) ? kindFilter : "llm",
+    includeVision: true,
   });
-
-  const aliasIds = new Set(aliasModels.map((m) => m.id));
-  const registeredModels = customModels
-    .filter((m) => m.providerAlias === alias && !catalogIds.has(m.id) && !aliasIds.has(m.id))
-    .filter((m) => !typed || getModelKind(m) === kindFilter)
-    .map((m) => ({ id: m.id, name: m.name || m.id, value: `${alias}/${m.id}`, kind: getModelKind(m), isCustom: true }));
-
-  const merged = [
-    ...applyQoderModelNames(catalog, customModels, alias).map((m) => ({
-      id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m), caps: liveModelCaps(m),
+  return [
+    ...catalog.map((m) => ({
+      id: m.id, name: m.name || m.id, value: `${alias}/${m.id}`, kind: getModelKind(m), caps: liveModelCaps(m),
     })),
-    ...aliasModels,
-    ...registeredModels,
+    ...extras.map(({ id, name, alias: label, fullModel, type, source }) => ({
+      id, name: name || label || id, value: fullModel, isCustom: true,
+      ...(source === "custom" ? { kind: type } : {}),
+    })),
   ];
-  const seen = new Set();
-  const unique = merged.filter((m) => {
-    if (seen.has(m.value)) return false;
-    seen.add(m.value);
-    return true;
-  });
-
-  if (kindFilter) return unique;
-  // A custom typed model (for example imageToText) may also be a valid chat target.
-  return unique.filter((m) => m.isCustom || !m.kind || m.kind === "llm");
 }
 
 export const ALL_PROVIDERS = { ...OAUTH_PROVIDERS, ...FREE_PROVIDERS, ...FREE_TIER_PROVIDERS, ...APIKEY_PROVIDERS };
@@ -139,12 +105,19 @@ export function buildModelGroups({
   customModels = [],
   disabledModels = {},
   liveModels = {},
+  supplementalModels = {},
+  unavailableModels = {},
+  failedSupplements = [],
   providers = ALL_PROVIDERS,
 } = {}) {
-  const filteredActiveProviders = asArray(connections);
+  const customModelsSafe = asArray(customModels);
+  const supportsKind = (id) => !kindFilter || (AI_PROVIDERS[id]?.serviceKinds || ["llm"]).includes(kindFilter) ||
+    (TYPED_KINDS.has(kindFilter) && customModelsSafe.some((model) =>
+      model.providerAlias === getProviderAlias(id) && getModelKind(model) === kindFilter));
+  const filteredActiveProviders = asArray(connections ?? allConnections)
+    .filter((connection) => connection?.provider && connection.isActive !== false && supportsKind(connection.provider));
   const effectiveConnections = asArray(allConnections ?? connections);
   const providerNodesSafe = asArray(providerNodes);
-  const customModelsSafe = asArray(customModels);
   const modelAliasesSafe = modelAliases || {};
   const disabledModelsSafe = disabledModels || {};
   const allProviders = providers || ALL_PROVIDERS;
@@ -164,9 +137,7 @@ export function buildModelGroups({
   const activeConnectionIds = filteredActiveProviders.map(p => p.provider);
 
   // No-auth providers: filter by kindFilter as well
-  const noAuthIds = (kindFilter
-    ? NO_AUTH_PROVIDER_IDS.filter((id) => (AI_PROVIDERS[id]?.serviceKinds || ["llm"]).includes(kindFilter))
-    : NO_AUTH_PROVIDER_IDS).filter((id) => !deactivatedProviderIds.has(id));
+  const noAuthIds = NO_AUTH_PROVIDER_IDS.filter(supportsKind);
 
   // Compatible nodes (OpenAI/Anthropic Compatible) that already have user-added
   // custom models should be selectable even without an API-key connection. Local /
@@ -190,7 +161,7 @@ export function buildModelGroups({
     ...activeConnectionIds,  // Only connected providers
     ...noAuthIds,            // No-auth providers (kind-filtered)
     ...compatibleNodeIds,    // Compatible nodes with user-added models
-  ].filter((id) => !deactivatedProviderIds.has(id)));
+  ].filter((id) => !deactivatedProviderIds.has(id) && !failedSupplements.includes(id)));
 
   // Sort by PROVIDER_ORDER
   const sortedProviderIds = [...providerIdsToShow].sort((a, b) => {
@@ -215,97 +186,22 @@ export function buildModelGroups({
       return;
     }
 
-    if (providerInfo.passthroughModels) {
-      const aliasModels = Object.entries(modelAliasesSafe)
-        .filter(([, fullModel]) => fullModel.startsWith(`${alias}/`))
-        .map(([aliasName, fullModel]) => ({
-          id: fullModel.replace(`${alias}/`, ""),
-          name: aliasName,
-          value: fullModel,
-        }));
-      const customRegisteredModels = customModelsSafe
-        .filter((m) => m.providerAlias === alias)
-        .map((m) => ({
-          id: m.id,
-          name: m.name || m.id,
-          value: `${alias}/${m.id}`,
-          kind: getModelKind(m),
-          isCustom: true,
-        }));
-
-      // For typed kinds, only include hardcoded typed models (aliases are typically LLM-only and lack type info)
-      let combined = aliasModels;
-      if (kindFilter && TYPED_KINDS.has(kindFilter)) {
-        const registeredTyped = customRegisteredModels.filter((m) => getModelKind(m) === kindFilter);
-        combined = [
-          ...registeredTyped,
-          ...getModelsByProviderId(providerId)
-          .filter((m) => getModelKind(m) === kindFilter)
-          .map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m) }))
-          .filter((m) => !registeredTyped.some((registered) => registered.value === m.value)),
-        ];
-        // Fallback: provider-as-model when no hardcoded models match (tts/image/webFetch only)
-        if (combined.length === 0 && ALLOW_PROVIDER_FALLBACK_KINDS.has(kindFilter)) {
-          const supports = (providerInfo.serviceKinds || ["llm"]).includes(kindFilter);
-          if (supports) combined = [{ id: providerId, name: providerInfo.name, value: alias }];
-        }
-      } else {
-        // LLM/null kind: merge hardcoded models (e.g. mimo-free → mimo-auto) with user-added models.
-        // A passthrough provider can still have a live per-account catalog (commandcode), which
-        // replaces the static list the same way it does for the non-passthrough branch below.
-        const liveProviderModels = asArray(live[providerId]);
-        const registeredLlms = customRegisteredModels.filter((m) => !getModelKind(m) || getModelKind(m) === "llm");
-        const seen = new Set([...aliasModels, ...registeredLlms].map((m) => m.value));
-        const hardcoded = (liveProviderModels.length > 0 ? liveProviderModels : getModelsByProviderId(providerId))
-          .filter((m) => !getModelKind(m) || getModelKind(m) === "llm")
-          .map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m), caps: liveModelCaps(m) }))
-          .filter((m) => !seen.has(m.value));
-        combined = [...registeredLlms, ...aliasModels.filter((m) => !registeredLlms.some((registered) => registered.value === m.value)), ...hardcoded];
-      }
-
-      if (combined.length > 0) {
-        // Check for custom name from providerNodesSafe (for compatible providers)
-        const matchedNode = providerNodesSafe.find(node => node.id === providerId);
-        const displayName = matchedNode?.name || providerInfo.name;
-
-        groups[providerId] = {
-          name: displayName,
-          alias: alias,
-          color: providerInfo.color,
-          models: combined,
-        };
-      }
-    } else if (isCustomProvider) {
+    if (isCustomProvider) {
       // Custom (openai/anthropic-compatible) providers are LLM-only — skip for typed media kinds
       if (kindFilter && TYPED_KINDS.has(kindFilter)) return;
       // Find connection object to get prefix synchronously without waiting for providerNodesSafe fetch
       const connection = filteredActiveProviders.find(p => p.provider === providerId) || effectiveConnections.find(p => p.provider === providerId);
       const matchedNode = providerNodesSafe.find(node => node.id === providerId);
       const displayName = matchedNode?.name || connection?.name || providerInfo.name;
-      const nodePrefix = connection?.providerSpecificData?.prefix || matchedNode?.prefix || providerId;
+      const nodePrefix = matchedNode?.prefix || connection?.providerSpecificData?.prefix || providerId;
 
-      // Aliases are stored using the raw providerId as key (e.g. "openai-compatible-chat-<uuid>/glm-4.7"),
-      // so we must filter by providerId, not by the display prefix.
-      const nodeModels = Object.entries(modelAliasesSafe)
-        .filter(([, fullModel]) => fullModel.startsWith(`${providerId}/`))
-        .map(([aliasName, fullModel]) => ({
-          id: fullModel.replace(`${providerId}/`, ""),
-          name: aliasName,
-          value: `${nodePrefix}/${fullModel.replace(`${providerId}/`, "")}`,
-        }));
-
-      // Merge custom models registered via /api/models/custom for this provider
-      // providerAlias in DB uses the raw providerId, not the display prefix
-      const registeredCustom = customModelsSafe
-        .filter((m) => m.providerAlias === providerId)
-        .map((m) => ({
-          id: m.id,
-          name: m.name || m.id,
-          value: `${nodePrefix}/${m.id}`,
-          isCustom: true,
-        }));
-      const seen = new Set(nodeModels.map((m) => m.value));
-      const mergedModels = [...nodeModels, ...registeredCustom.filter((m) => !seen.has(m.value))];
+      // The node ID is the storage key; its prefix is the routing key.
+      const { custom } = resolveProviderModelRows({
+        alias: providerId, customModels: customModelsSafe, modelAliases: modelAliasesSafe,
+      });
+      const mergedModels = custom.map(({ id, name, alias: label, source }) => ({
+        id, name: name || label || id, value: `${nodePrefix}/${id}`, isCustom: source === "custom",
+      }));
 
       // Always show compatible providers that are connected, even with no aliases.
       // When no aliases exist, show a placeholder so users know it's available.
@@ -325,10 +221,9 @@ export function buildModelGroups({
         hasModels: mergedModels.length > 0,
       };
     } else {
-      const liveModels = asArray(live[providerId]);
-      const hardcodedModels = liveModels.length > 0
-        ? liveModels
-        : getModelsByProviderId(providerId);
+      const hardcodedModels = resolveProviderCatalog(providerId, {
+        live: live[providerId], supplemental: supplementalModels[providerId], customModels: customModelsSafe, alias,
+      });
       let allModels = buildStandardProviderModels({
         alias, hardcodedModels, customModels: customModelsSafe, modelAliases: modelAliasesSafe, kindFilter,
       });
@@ -353,38 +248,22 @@ export function buildModelGroups({
     }
   });
 
-  // Filter out disabled models per provider (disabled keyed by storage alias OR providerId)
   Object.entries(groups).forEach(([providerId, group]) => {
-    const aliasKey = getProviderAlias(providerId);
-    const disabledIds = new Set([
-      ...(disabledModelsSafe[aliasKey] || []),
-      ...(disabledModelsSafe[providerId] || []),
-    ]);
-    if (disabledIds.size === 0) return;
-    group.models = group.models.filter((m) => !disabledIds.has(m.id));
+    const disabled = providerModelBlockSet(disabledModelsSafe, providerId, providerNodesSafe);
+    const unavailable = providerModelBlockSet(unavailableModels, providerId, providerNodesSafe);
+    const allowlists = filteredActiveProviders.filter((p) => p.provider === providerId)
+      .map((connection) => asArray(connection.providerSpecificData?.enabledModels));
+    // Restrict the provider only if every active connection has an allowlist.
+    const allowed = allowlists.length && allowlists.every((list) => list.length)
+      ? new Set(allowlists.flat())
+      : null;
+    group.models = group.models.filter(({ id, value }) => {
+      const normalized = normalizeModelId(id);
+      return !disabled.has(normalized) && !unavailable.has(normalized) &&
+        (!allowed || allowed.has(id) || allowed.has(value) || allowed.has(`${providerId}/${id}`) ||
+          allowed.has(`${getProviderAlias(providerId)}/${id}`));
+    });
     if (group.models.length === 0) delete groups[providerId];
-  });
-
-  // Filter by enabledModels if explicitly configured on any active connection for this provider
-  Object.entries(groups).forEach(([providerId, group]) => {
-    const providerConns = filteredActiveProviders.filter((p) => p.provider === providerId);
-    const explicitEnabled = [];
-    for (const conn of providerConns) {
-      if (Array.isArray(conn.providerSpecificData?.enabledModels) && conn.providerSpecificData.enabledModels.length > 0) {
-        explicitEnabled.push(...conn.providerSpecificData.enabledModels);
-      }
-    }
-    if (explicitEnabled.length > 0) {
-      const enabledSet = new Set(explicitEnabled);
-      const alias = group.alias || getProviderAlias(providerId) || providerId;
-      group.models = group.models.filter((m) =>
-        enabledSet.has(m.id) ||
-        enabledSet.has(m.value) ||
-        enabledSet.has(`${alias}/${m.id}`) ||
-        (m.value && enabledSet.has(m.value.replace(`${alias}/`, "")))
-      );
-      if (group.models.length === 0) delete groups[providerId];
-    }
   });
 
   return groups;

@@ -1,3 +1,4 @@
+import { loadModelAvailability, isChatTargetDisabled } from "./modelAvailability.js";
 import { getModelInfo } from "../services/model.js";
 import { getProviderCredentials } from "../services/auth.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
@@ -32,6 +33,7 @@ export async function resolveSmartChoice({
   routerModel = DEFAULT_SYSTEMONE_ROUTER_MODEL,
   log,
   timeoutMs = DEFAULT_SYSTEMONE_TIMEOUT_MS,
+  availability,
 }) {
   if (!Array.isArray(models) || models.length <= 1) return null;
 
@@ -55,6 +57,7 @@ export async function resolveSmartChoice({
       return null;
     }
 
+    if (await isChatTargetDisabled(availability || await loadModelAvailability(), targetModel, body, modelInfo)) return null;
     const { provider, model } = modelInfo;
     const credentials = await getProviderCredentials(provider, new Set(), model);
     if (!credentials || credentials.allRateLimited) {

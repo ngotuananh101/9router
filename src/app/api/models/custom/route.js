@@ -1,3 +1,4 @@
+import { resetComboRotation } from "open-sse/services/combo.js";
 import { NextResponse } from "next/server";
 import { getCustomModels, addCustomModel, deleteCustomModel } from "@/models";
 import { CAPACITY_META, isSttTransport } from "@/shared/constants/models";
@@ -78,7 +79,8 @@ export async function DELETE(request) {
     if (!providerAlias || !id) {
       return NextResponse.json({ error: "providerAlias and id required" }, { status: 400 });
     }
-    await deleteCustomModel({ providerAlias, id, type });
+    const { changedCombos } = await deleteCustomModel({ providerAlias, id, type });
+    for (const name of changedCombos) resetComboRotation(name);
     return NextResponse.json({ success: true });
   } catch (error) {
     console.log("Error deleting custom model:", error);

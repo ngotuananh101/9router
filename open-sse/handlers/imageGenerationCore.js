@@ -25,6 +25,7 @@ function serializeRequestBody(requestBody) {
  * @param {function} [options.onCredentialsRefreshed]
  * @param {function} [options.onRequestSuccess]
  * @param {function} [options.onUsage] - Receives exact provider-reported usage when available
+ * @param {function} [options.checkModel] - Returns an optional failure result for a resolved dispatch model
  * @returns {Promise<{ success: boolean, response: Response, status?: number, error?: string }>}
  */
 export async function handleImageGenerationCore({
@@ -37,6 +38,7 @@ export async function handleImageGenerationCore({
   onCredentialsRefreshed,
   onRequestSuccess,
   onUsage,
+  checkModel,
 }) {
   const { provider, model } = modelInfo;
 
@@ -108,6 +110,9 @@ export async function handleImageGenerationCore({
 
   log?.debug?.("IMAGE", `${provider.toUpperCase()} | ${model} | prompt="${body.prompt.slice(0, 50)}..."`);
 
+  const denied = await checkModel?.(requestBody?.model);
+  if (denied) return denied;
+
   let providerResponse;
   try {
     providerResponse = await fetch(url, {
@@ -144,6 +149,8 @@ export async function handleImageGenerationCore({
         const retryBody = await adapter.buildBody(model, body);
         const retryHeaders = adapter.buildHeaders(credentials, retryBody, model, body);
         const retryUrl = adapter.buildUrl(model, credentials, body);
+        const denied = await checkModel?.(retryBody?.model);
+        if (denied) return denied;
         providerResponse = await fetch(retryUrl, {
           method: "POST",
           headers: retryHeaders,
@@ -162,6 +169,8 @@ export async function handleImageGenerationCore({
     const errorText = await providerResponse.clone().text().catch(() => "");
     const fallbackBody = adapter.buildFallbackBody(requestBody, providerResponse.status, errorText);
     if (fallbackBody) {
+      const denied = await checkModel?.(fallbackBody.model);
+      if (denied) return denied;
       log?.warn?.("IMAGE", `${provider.toUpperCase()} | ${model} | retrying with fallback request`);
       try {
         const fallbackHeaders = adapter.buildHeaders(credentials, fallbackBody, model, body);

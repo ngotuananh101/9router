@@ -9,6 +9,7 @@ import {
 import { AI_PROVIDERS, APIKEY_PROVIDERS, FREE_TIER_PROVIDERS, WEB_COOKIE_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, isCustomEmbeddingProvider } from "@/shared/constants/providers";
 import { normalizeProviderId, normalizeProviderSpecificData, compatibleNodeToProviderSpecificData, normalizeCustomHeaders } from "@/lib/providerNormalization";
 import { toProviderConnectionResponse } from "@/lib/providerConnectionResponse";
+import { normalizeAgentRouterCredentials } from "@/lib/agentRouterCredentials.js";
 
 export const dynamic = "force-dynamic";
 
@@ -125,7 +126,9 @@ export async function POST(request) {
       return NextResponse.json({ error: "Name is required" }, { status: 400 });
     }
 
-    let providerSpecificData = normalizeProviderSpecificData(provider, body, body.providerSpecificData);
+    const quota = normalizeAgentRouterCredentials(provider, body.providerSpecificData);
+    if (quota.error) return NextResponse.json({ error: quota.error }, { status: 400 });
+    let providerSpecificData = normalizeProviderSpecificData(provider, body, quota.data);
 
     // Compatible LLM nodes support multiple API-key connections (key pool); runtime
     // rotates/fails over via getProviderCredentials. Embedding nodes stay single-connection.

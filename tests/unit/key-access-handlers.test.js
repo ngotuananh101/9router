@@ -1,13 +1,20 @@
 // Per-API-key access control: every /v1 handler type is wired to the gate, the
 // gate runs before any credential lookup, and a restricted key calling an allowed
 // combo keeps combo failover (real combo.js).
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const fx = vi.hoisted(() => ({
   combos: [
     { id: "c1", name: "Main", models: ["openai/model-a", "openai/model-b"] },
   ],
   keys: {},
+  disabled: {},
+  aliases: {},
+  policyError: false,
+  failingModelLookup: null,
+  settings: {},
+  customModels: [],
+  connections: [],
 }));
 const mocks = vi.hoisted(() => ({
   getProviderCredentials: vi.fn(),
@@ -15,16 +22,22 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/localDb", () => ({
-  getSettings: async () => ({ requireApiKey: false, comboStrategy: "fallback" }),
-  getModelAliases: async () => ({}),
-  getComboByName: async (name) => fx.combos.find((c) => c.name === name) || null,
+  getSettings: async () => ({ requireApiKey: false, comboStrategy: "fallback", ...fx.settings }),
+  getModelAliases: async () => fx.aliases,
+  getComboByName: async (name) => {
+    if (name === fx.failingModelLookup) throw new Error("private DB path");
+    return fx.combos.find((c) => c.name === name) || null;
+  },
   getProviderNodes: async () => [],
   getCombos: async () => fx.combos,
-  getProviderConnections: async () => [],
+  getProviderConnections: async () => fx.connections,
   getProviderConnectionById: async () => null,
-  getCustomModels: async () => [],
+  getCustomModels: async () => fx.customModels,
 }));
-vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
+vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => {
+  if (fx.policyError) throw new Error("private DB path");
+  return fx.disabled;
+} }));
 vi.mock("@/lib/db/repos/combosRepo.js", () => ({ getCombos: async () => fx.combos }));
 vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: async (k) => fx.keys[k] || null }));
 vi.mock("@/lib/usageDb.js", () => ({ saveRequestUsage: vi.fn() }));
@@ -196,6 +209,309 @@ describe.each(handlers)("%s handler is wired", (_name, call, allowed, denied) =>
   });
   it("denies everything for the empty-list key", async () => {
     expect((await call(allowed, "sk-empty")).status).toBe(403);
+  });
+});
+
+describe("global model availability", () => {
+  beforeEach(() => {
+    fx.disabled = { openai: ["model-a", "gpt-4o"] };
+    fx.aliases = { "blocked-alias": "openai/gpt-4o" };
+    mocks.getProviderCredentials.mockResolvedValue({ connectionId: "conn", connectionName: "mock" });
+  });
+  afterEach(() => {
+    fx.disabled = {};
+    fx.aliases = {};
+    fx.settings = {};
+    fx.policyError = false;
+    fx.failingModelLookup = null;
+    fx.customModels = [];
+    fx.connections = [];
+    fx.combos.length = 1;
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["openai/alloy", "gpt-4o-mini-tts"],
+    ["openai/tts-1-hd/alloy", "tts-1-hd"],
+    ["openrouter/openai/gpt-4o-mini-tts/alloy", "openai/gpt-4o-mini-tts"],
+    ["elevenlabs/voice-id", "eleven_flash_v2_5"],
+    ["fish-audio/voice-id", "s2.1-pro-free"],
+    ["selfhosted-tts/kokoro/af_heart", "kokoro"],
+    ["ollama-local/zoey", "phonon:multilingual"],
+    ["google-tts/", "en"],
+    ["edge-tts/", "vi-VN-HoaiMyNeural"],
+  ])("blocks the actual speech model selected by %s", async (target, disabledModel) => {
+    const [provider] = target.split("/");
+    fx.disabled = { [provider]: [disabledModel] };
+    const fetchUpstream = vi.fn(async () => new Response("Unexpected dispatch", { status: 502 }));
+    vi.stubGlobal("fetch", fetchUpstream);
+    const response = await handleTts(post("/v1/audio/speech", { model: target, input: "hi" }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: "model_disabled" } });
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it("skips a banned default speech model in a combo and sends only the enabled model", async () => {
+    fx.disabled = { openai: ["gpt-4o-mini-tts"] };
+    fx.combos.push({ name: "Speech", kind: "tts", models: ["openai/alloy", "openai/tts-1/alloy"] });
+    mocks.getProviderCredentials.mockResolvedValue({ connectionId: "conn", apiKey: "test" });
+    const sent = [];
+    vi.stubGlobal("fetch", async (_url, init) => {
+      sent.push(JSON.parse(init.body).model);
+      return new Response(new Uint8Array([1]), { headers: { "content-type": "audio/mpeg" } });
+    });
+    const response = await handleTts(post("/v1/audio/speech", { model: "Speech", input: "hi" }));
+    expect(response.status).toBe(200);
+    expect(sent).toEqual(["tts-1"]);
+  });
+
+  it("does not use a disabled Ollama speech fallback", async () => {
+    fx.disabled = { "ollama-local": ["phonon:latest"] };
+    const sent = [];
+    vi.stubGlobal("fetch", async (url, init) => {
+      if (url.endsWith("/api/tags")) return Response.json({ models: [{ name: "phonon:latest" }] });
+      sent.push(JSON.parse(init.body).model);
+      return Response.json({ error: "Model not found" }, { status: 404 });
+    });
+    const response = await handleTts(post("/v1/audio/speech", { model: "ollama-local/phonon:multilingual", input: "hi" }));
+    expect(sent).toEqual(["phonon:multilingual"]);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: "model_disabled" } });
+  });
+
+  it.each(["codex/gpt-6-sol-image", "codex/gpt-image-2"])("blocks a disabled Codex Responses host for %s", async (target) => {
+    fx.disabled = { codex: ["gpt-6-sol"] };
+    const response = await handleImageGeneration(post("/v1/images/generations", { model: target, prompt: "hi", size: "1024x1024" }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: "model_disabled" } });
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  });
+
+  it("skips a disabled Codex Responses host in an image combo", async () => {
+    fx.disabled = { codex: ["gpt-6-sol"] };
+    fx.combos.push({ name: "Images", kind: "image", models: ["codex/gpt-6-sol-image"] });
+    const response = await handleImageGeneration(post("/v1/images/generations", { model: "Images", prompt: "hi" }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: "model_disabled" } });
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  });
+
+  it("checks the fallback Codex host without locking the account", async () => {
+    fx.disabled = { codex: ["gpt-5.6-terra"] };
+    const sent = [];
+    vi.stubGlobal("fetch", async (_url, init) => {
+      sent.push(JSON.parse(init.body).model);
+      return Response.json({ error: { message: "model is not supported when using Codex" } }, { status: 400 });
+    });
+    const response = await handleImageGeneration(post("/v1/images/generations", { model: "codex/gpt-image-2", prompt: "hi", size: "1024x1024" }));
+    expect(sent).toEqual(["gpt-6-sol"]);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: "model_disabled" } });
+    const { markAccountUnavailable } = await import("@/sse/services/auth.js");
+    expect(markAccountUnavailable).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("keeps image combo fallback and model_disabled semantics (next member: %s)", async (hasNext) => {
+    fx.disabled = { codex: ["gpt-5.6-terra"] };
+    const models = ["codex/gpt-image-2"];
+    if (hasNext) models.push("openai/gpt-image-1");
+    fx.combos.push({ name: "Images", kind: "image", models });
+    const sent = [];
+    vi.stubGlobal("fetch", async (_url, init) => {
+      const { model } = JSON.parse(init.body);
+      sent.push(model);
+      if (model === "gpt-6-sol") {
+        return Response.json({ error: { message: "model is not supported when using Codex" } }, { status: 400 });
+      }
+      return Response.json({ created: 1, data: [{ b64_json: "YQ==" }] });
+    });
+    const response = await handleImageGeneration(post("/v1/images/generations", { model: "Images", prompt: "hi", size: "1024x1024" }));
+    expect(sent).toEqual(hasNext ? ["gpt-6-sol", "gpt-image-1"] : ["gpt-6-sol"]);
+    expect(response.status).toBe(hasNext ? 200 : 403);
+    if (!hasNext) expect(await response.json()).toMatchObject({ error: { code: "model_disabled" } });
+  });
+
+  it("keeps native Codex image generation available when only the Responses host is disabled", async () => {
+    fx.disabled = { codex: ["gpt-6-sol"] };
+    const sent = [];
+    vi.stubGlobal("fetch", async (_url, init) => {
+      sent.push(JSON.parse(init.body).model);
+      return Response.json({ created: 1, data: [{ b64_json: "YQ==" }] });
+    });
+    const response = await handleImageGeneration(post("/v1/images/generations", { model: "codex/gpt-image-2", prompt: "hi" }));
+    expect(response.status).toBe(200);
+    expect(sent).toEqual(["gpt-image-2"]);
+  });
+
+  it.each(["openai/gpt-4o", "blocked-alias", "openai/gpt-4o[1m]"])("blocks %s before account selection", async (model) => {
+    const response = await chat(model, "sk-open");
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("model_disabled");
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  });
+
+  it("skips disabled nested and direct members", async () => {
+    fx.combos.push({ name: "Inner", models: ["openai/model-a"] }, { name: "Outer", models: ["Inner", "openai/model-a", "openai/model-b"] });
+    expect((await chat("Outer", "sk-open")).status).toBe(200);
+    expect(mocks.handleChatCore.mock.calls.map(([a]) => a.modelInfo.model)).toEqual(["model-b"]);
+  });
+
+  it("omits disabled custom entries from the fallback catalog", async () => {
+    fx.customModels = [{ providerAlias: "openai", id: "model-a", type: "llm" }];
+    const response = await modelsRoute.GET(new Request("http://localhost/v1/models"));
+    expect((await response.json()).data.map(({ id }) => id)).not.toContain("openai/model-a");
+  });
+
+  it("omits disabled web provider models from discovery", async () => {
+    fx.connections = [{ provider: "tavily", isActive: true }];
+    fx.disabled = { tavily: ["search"] };
+    const models = await modelsRoute.buildModelsList(["webSearch"]);
+    expect(models.map(({ id }) => id)).not.toContain("tavily/search");
+  });
+
+  it("blocks a disabled default model behind chat-backed search", async () => {
+    fx.disabled = { openai: ["gpt-4o-mini"] };
+    mocks.getProviderCredentials.mockResolvedValue(null);
+    const response = await handleSearch(post("/v1/search", { model: "openai/search", query: "example" }, "sk-open"));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: "model_disabled" } });
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  });
+
+  it("reports a fully disabled web combo before account selection", async () => {
+    fx.disabled = { tavily: ["search"], exa: ["search"] };
+    fx.combos.push({ name: "Web", kind: "webSearch", models: ["tavily/search", "exa/search"] });
+    const response = await handleSearch(post("/v1/search", { model: "Web", query: "example" }, "sk-open"));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: "model_disabled" } });
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["image", "image", "dall-e-3", "gpt-image-1"],
+    ["tts", "tts", "tts-1", "tts-1-hd"],
+  ])("reports a fully disabled %s combo as model_disabled", async (handler, kind, first, second) => {
+    fx.disabled = { openai: [first, second] };
+    fx.combos.push({ name: "Media", kind, models: [`openai/${first}`, `openai/${second}`] });
+    const [, call] = handlers.find(([name]) => name === handler);
+    const response = await call("Media", "sk-open");
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: "model_disabled" } });
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  });
+
+  it("checks the explicit model in a multipart video request", async () => {
+    fx.disabled = { xai: ["grok-imagine-video"] };
+    mocks.getProviderCredentials.mockResolvedValue(null);
+    const body = new FormData();
+    body.set("model", "grok-imagine-video");
+    body.set("prompt", "example");
+    const response = await handleVideoCreate(new Request("http://localhost/v1/videos/edits", { method: "POST", body }), "edits");
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("model_disabled");
+  });
+
+  it.each(["xai/grok-imagine-video", "video-alias"])(
+    "forwards the normalized multipart video target %s for a restricted key",
+    async (target) => {
+      fx.disabled = { xai: ["grok-imagine-video-pro"] };
+      fx.aliases = { "video-alias": "xai/grok-imagine-video" };
+      const fetchUpstream = vi.fn(async () => Response.json({ request_id: "video-job" }));
+      vi.stubGlobal("fetch", fetchUpstream);
+      const form = new FormData();
+      const fileBytes = new Uint8Array([0, 1, 13, 10, 255]);
+      form.set("model", target);
+      form.set("prompt", "edit this");
+      form.set("video", new Blob([fileBytes], { type: "video/mp4" }), "input.mp4");
+      const request = new Request("http://localhost/v1/videos/edits", {
+        method: "POST", headers: auth("sk-media"), body: form,
+      });
+      const response = await handleVideoCreate(request, "edits");
+
+      expect(response.status).toBe(200);
+      expect(fetchUpstream).toHaveBeenCalledTimes(1);
+      const [url, { body, headers }] = fetchUpstream.mock.calls[0];
+      expect(url).toBe("https://api.x.ai/v1/videos/edits");
+      const forwarded = await new Response(body, { headers }).formData();
+      expect(forwarded.getAll("model")).toEqual(["grok-imagine-video"]);
+      expect(forwarded.get("prompt")).toBe("edit this");
+      const file = forwarded.get("video");
+      expect(file.name).toBe("input.mp4");
+      expect(file.type).toBe("video/mp4");
+      expect(new Uint8Array(await file.arrayBuffer())).toEqual(fileBytes);
+    },
+  );
+
+  it("rejects a disabled provider-qualified multipart video model", async () => {
+    fx.disabled = { xai: ["grok-imagine-video"] };
+    const body = new FormData();
+    body.set("model", "xai/grok-imagine-video");
+    const response = await handleVideoCreate(new Request("http://localhost/v1/videos/edits", {
+      method: "POST", headers: auth("sk-media"), body,
+    }), "edits");
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: "model_disabled" } });
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  });
+
+  it.each(["openai/model-b", "Main"])("returns 503 if capacity adapter lookup fails for %s", async (model) => {
+    fx.settings = { capacityAdapter: { vision: { models: ["gpt-4o"] } } };
+    fx.failingModelLookup = "gpt-4o";
+    const response = await handleChat(post("/v1/chat/completions", {
+      model,
+      messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }] }],
+    }, "sk-open"));
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain("private DB path");
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+    expect(mocks.handleChatCore).not.toHaveBeenCalled();
+  });
+
+  it.each([["sk-media", 403], ["sk-open", 400]])("does not dispatch ambiguous multipart video for %s", async (key, status) => {
+    fx.disabled = { xai: ["grok-imagine-video-pro"] };
+    const body = new FormData();
+    body.append("model", "xai/grok-imagine-video");
+    body.append("model", "xai/grok-imagine-video-pro");
+    const response = await handleVideoCreate(new Request("http://localhost/v1/videos/edits", {
+      method: "POST", headers: auth(key), body,
+    }), "edits");
+    expect(response.status).toBe(status);
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  });
+
+  it("returns 503 if fusion judge lookup fails before dispatch", async () => {
+    fx.settings = { comboStrategies: { Main: { fallbackStrategy: "fusion", judgeModel: "judge-alias" } } };
+    fx.failingModelLookup = "judge-alias";
+    const response = await chat("Main", "sk-open");
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain("private DB path");
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+    expect(mocks.handleChatCore).not.toHaveBeenCalled();
+  });
+
+  it("returns 403 for an all-disabled combo", async () => {
+    fx.disabled.openai.push("model-b");
+    expect((await chat("Main", "sk-open")).status).toBe(403);
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  });
+
+  it("fails closed without exposing storage errors", async () => {
+    fx.policyError = true;
+    const response = await chat("openai/model-b", "sk-open");
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain("private DB path");
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  });
+
+  it.each(handlers)("blocks disabled %s through an unrestricted key", async (name, call, allowed) => {
+    const [provider, model] = name === "gemini-native-tts" ? ["gemini", allowed] : allowed.split("/");
+    fx.disabled = { [provider]: [model || name] };
+    mocks.getProviderCredentials.mockResolvedValue(null);
+    const response = await call(allowed, "sk-open");
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("model_disabled");
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
   });
 });
 

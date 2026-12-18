@@ -1,3 +1,4 @@
+import { resetComboRotation } from "open-sse/services/combo.js";
 import { NextResponse } from "next/server";
 import { getModelAliases, setModelAlias, deleteModelAlias } from "@/models";
 
@@ -43,7 +44,8 @@ export async function DELETE(request) {
       return NextResponse.json({ error: "Alias required" }, { status: 400 });
     }
 
-    await deleteModelAlias(alias);
+    const { changedCombos } = await deleteModelAlias(alias);
+    for (const name of changedCombos) resetComboRotation(name);
 
     return NextResponse.json({ success: true });
   } catch (error) {

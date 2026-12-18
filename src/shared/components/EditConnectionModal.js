@@ -29,6 +29,9 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
   const [cloudflareData, setCloudflareData] = useState({ accountId: "" });
   const [awsData, setAwsData] = useState({ profile: "", region: "", accessKeyId: "", sessionToken: "" });
   const [clearAwsSessionToken, setClearAwsSessionToken] = useState(false);
+  const [agentRouterUserId, setAgentRouterUserId] = useState("");
+  const [agentRouterAccessToken, setAgentRouterAccessToken] = useState("");
+  const [clearAgentRouterAccessToken, setClearAgentRouterAccessToken] = useState(false);
   const [region, setRegion] = useState("");
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
@@ -67,6 +70,9 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
         });
         setClearAwsSessionToken(false);
       }
+      setAgentRouterUserId(connection.providerSpecificData?.agentRouterUserId || "");
+      setAgentRouterAccessToken("");
+      setClearAgentRouterAccessToken(false);
       // Load region for providers that support it (e.g. xiaomi-tokenplan)
       const providerCfg = AI_PROVIDERS?.[connection.provider];
       if (providerCfg?.regions) {
@@ -210,6 +216,12 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
         updates.providerSpecificData = buildRegionSpecificData();
       }
       
+      if (connection.provider === "agentrouter") {
+        updates.providerSpecificData = {
+          agentRouterUserId,
+          agentRouterAccessToken: clearAgentRouterAccessToken ? null : agentRouterAccessToken,
+        };
+      }
       await onSave(updates);
     } finally {
       setSaving(false);
@@ -301,6 +313,42 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
               />
             </div>
           </div>
+        )}
+
+        {connection.provider === "agentrouter" && (
+          <section className="flex flex-col gap-3 rounded-lg border border-accent/20 bg-sidebar/50 p-4">
+            <h3 className="text-sm font-semibold">AgentRouter Balance</h3>
+            <Input
+              label="New API / One API User ID"
+              inputMode="numeric"
+              value={agentRouterUserId}
+              onChange={(event) => setAgentRouterUserId(event.target.value)}
+            />
+            <Input
+              label="New API / One API Access Token"
+              type="password"
+              autoComplete="new-password"
+              value={agentRouterAccessToken}
+              onChange={(event) => setAgentRouterAccessToken(event.target.value)}
+              disabled={clearAgentRouterAccessToken}
+              hint={connection.providerSpecificData?.agentRouterHasAccessToken
+                ? "Configured. Leave blank to keep the saved token."
+                : "Account access token for balance lookups, separate from the inference API key."}
+            />
+            {connection.providerSpecificData?.agentRouterHasAccessToken && (
+              <label className="flex items-center gap-2 text-sm text-text-muted">
+                <input
+                  type="checkbox"
+                  checked={clearAgentRouterAccessToken}
+                  onChange={(event) => {
+                    setClearAgentRouterAccessToken(event.target.checked);
+                    if (event.target.checked) setAgentRouterAccessToken("");
+                  }}
+                />
+                Remove saved access token
+              </label>
+            )}
+          </section>
         )}
 
         {usesAwsCredentialForm && (

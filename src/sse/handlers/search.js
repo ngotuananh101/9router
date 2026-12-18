@@ -1,3 +1,5 @@
+import { filterAvailableComboMembers, isChatModelDisabled, loadModelAvailability, modelAvailabilityErrorResponse, modelDisabledResponse } from "../services/modelAvailability.js";
+import { stripWebModelKind } from "@/shared/utils/modelIdentity.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -12,7 +14,7 @@ import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
-import { handleComboChat, getComboModelsFromData } from "open-sse/services/combo.js";
+import { handleComboChat } from "open-sse/services/combo.js";
 import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAccess.js";
 
 /**
@@ -71,20 +73,23 @@ export async function handleSearch(request) {
 
   // Combo expansion: providerInput may be a combo name → run fallback/round-robin across providers
   const combos = await getCombos();
-  const comboModels = getComboModelsFromData(providerInput, combos);
+  const comboModels = combos.find(({ name }) => name === providerInput)?.models || null;
 
   // Per-key access control: the provider IS the model here, so a
   // restricted key needs the provider id (or the combo) on its list.
   const keyAccessDenied = await enforceKeyAccessProvider(await getKeyAccessContext(request), providerInput, comboModels);
   if (keyAccessDenied) return keyAccessDenied;
   if (comboModels) {
+    if (!comboModels.length) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Combo has no models");
+    const eligible = await filterAvailableComboMembers(comboModels, (policy, member) => searchAvailability(policy, member).disabled);
+    if (eligible.response) return eligible.response;
     const comboStrategies = settings.comboStrategies || {};
     const comboStrategy = comboStrategies[providerInput]?.fallbackStrategy || settings.comboStrategy || "fallback";
     const comboStickyLimit = settings.comboStickyRoundRobinLimit;
     log.info("SEARCH", `Combo "${providerInput}" with ${comboModels.length} providers (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
     return handleComboChat({
       body,
-      models: comboModels,
+      models: eligible.models,
       handleSingleModel: (b, m) => handleSingleProviderSearch(b, m, request, apiKey, settings),
       log,
       comboName: providerInput,
@@ -96,10 +101,28 @@ export async function handleSearch(request) {
   return handleSingleProviderSearch(body, providerInput, request, apiKey, settings);
 }
 
+function searchAvailability(policy, target) {
+  const providerId = resolveProviderId(stripWebModelKind(target));
+  const provider = Object.hasOwn(AI_PROVIDERS, providerId) ? AI_PROVIDERS[providerId] : null;
+  const chatModel = provider?.searchViaChat?.defaultModel;
+  const blockChat = !!chatModel && isChatModelDisabled(policy, { provider: providerId, model: chatModel });
+  return {
+    providerId,
+    provider: blockChat ? { ...provider, searchViaChat: undefined } : provider,
+    disabled: policy.isDisabled(providerId, "search") || (blockChat && !provider.searchConfig),
+  };
+}
+
 async function handleSingleProviderSearch(body, providerInput, request, apiKey, settings) {
   const query = body.query;
-  const providerId = resolveProviderId(providerInput);
-  const resolvedProvider = AI_PROVIDERS[providerId];
+  let target;
+  try {
+    target = searchAvailability(await loadModelAvailability(), providerInput);
+  } catch {
+    return modelAvailabilityErrorResponse();
+  }
+  if (target.disabled) return modelDisabledResponse();
+  const { providerId, provider: resolvedProvider } = target;
 
   if (!resolvedProvider) {
     log.warn("SEARCH", "Unknown provider", { provider: providerInput });

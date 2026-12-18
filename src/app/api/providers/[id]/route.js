@@ -6,6 +6,7 @@ import {
   deleteProviderConnection,
 } from "@/models";
 import { toProviderConnectionResponse, usesAwsCredentialForm } from "@/lib/providerConnectionResponse";
+import { normalizeAgentRouterCredentials } from "@/lib/agentRouterCredentials.js";
 
 function normalizeProxyConfig(body = {}) {
   const hasAnyProxyField =
@@ -129,7 +130,8 @@ export async function PUT(request, { params }) {
         proxyPoolResult.hasProxyPoolField
       )
     ) {
-      const incomingProviderSpecificData = { ...(providerSpecificData || {}) };
+      const { data: incomingProviderSpecificData, error } = normalizeAgentRouterCredentials(existing.provider, providerSpecificData);
+      if (error) return NextResponse.json({ error }, { status: 400 });
       const isAwsCredential = usesAwsCredentialForm(existing.provider);
       // The edit form cannot read the stored token back. An empty password field means
       // keep the saved credential; null explicitly removes it.
@@ -143,6 +145,9 @@ export async function PUT(request, { params }) {
       if (isAwsCredential && incomingProviderSpecificData.sessionToken === null) {
         delete updateData.providerSpecificData.sessionToken;
       }
+      delete updateData.providerSpecificData.agentRouterHasAccessToken;
+      if (incomingProviderSpecificData.agentRouterAccessToken === null) delete updateData.providerSpecificData.agentRouterAccessToken;
+      if (incomingProviderSpecificData.agentRouterUserId === null) delete updateData.providerSpecificData.agentRouterUserId;
 
       if (proxyConfig.hasAnyProxyField) {
         updateData.providerSpecificData.connectionProxyEnabled = proxyConfig.connectionProxyEnabled;

@@ -8,7 +8,7 @@ import {
   isOpenAICompatibleProvider,
 } from "@/shared/constants/providers";
 import { getProviderConnections, getCombos, getCustomModels, getModelAliases } from "@/lib/localDb";
-import { getDisabledModels } from "@/lib/disabledModelsDb";
+import { loadModelAvailability, isChatModelDisabled } from "@/sse/services/modelAvailability.js";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
@@ -401,13 +401,10 @@ export async function buildModelsList(kindFilter, options = {}) {
     console.log("Could not fetch model aliases");
   }
 
-  let disabledByAlias = {};
-  try {
-    disabledByAlias = await getDisabledModels();
-  } catch (e) {
-    console.log("Could not fetch disabled models");
-  }
-  const isDisabled = (alias, modelId) => Array.isArray(disabledByAlias[alias]) && disabledByAlias[alias].includes(modelId);
+  const availability = await loadModelAvailability();
+  const discovered = availability.agentRouterModels.map((model) => ({ ...model, providerAlias: "agentrouter", type: LLM_KIND }));
+  customModels = [...customModels, ...discovered];
+  const isDisabled = (provider, model) => isChatModelDisabled(availability, { provider, model });
 
   const activeConnectionByProvider = new Map();
   for (const conn of connections) {
@@ -484,7 +481,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       if (!providerAlias) continue;
 
       const modelId = String(customModel.id).trim();
-      if (!modelId) continue;
+      if (!modelId || isDisabled(providerAlias, modelId)) continue;
 
       models.push({
         id: `${providerAlias}/${modelId}`,
@@ -673,7 +670,8 @@ export async function buildModelsList(kindFilter, options = {}) {
 
       // Web search/fetch — provider IS the model, expose as {alias}/search and/or {alias}/fetch with explicit kind
       const providerInfo = AI_PROVIDERS[providerId];
-      if (kindFilter.includes("webSearch") && providerInfo?.searchConfig) {
+      if (kindFilter.includes("webSearch") && providerInfo?.searchConfig &&
+          !isDisabled(providerId, "search") && (!providerInfo.searchViaChat?.defaultModel || !isDisabled(providerId, providerInfo.searchViaChat.defaultModel))) {
         models.push({
           id: `${outputAlias}/search`,
           object: "model",
@@ -681,7 +679,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           owned_by: outputAlias,
         });
       }
-      if (kindFilter.includes("webFetch") && providerInfo?.fetchConfig) {
+      if (kindFilter.includes("webFetch") && providerInfo?.fetchConfig && !isDisabled(providerId, "fetch")) {
         models.push({
           id: `${outputAlias}/fetch`,
           object: "model",

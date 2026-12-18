@@ -1,3 +1,4 @@
+import { enforceModelAvailability } from "@/sse/services/modelAvailability.js";
 import { getProviderConnections, updateProviderConnection } from "@/lib/localDb.js";
 import { getExecutor } from "open-sse/index.js";
 
@@ -39,6 +40,9 @@ export async function POST(request) {
     if (!provider || !model || !body) {
       return Response.json({ success: false, error: "provider, model, and body required" }, { status: 400 });
     }
+
+    const unavailable = await enforceModelAvailability(provider, model, { additionalModel: body.model });
+    if (unavailable) return unavailable;
 
     const connections = await getProviderConnections({ provider });
     const connection = connections.find(c => c.isActive !== false);

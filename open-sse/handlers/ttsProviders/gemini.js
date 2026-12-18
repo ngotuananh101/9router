@@ -59,6 +59,7 @@ function buildPrompt(text, language) {
 }
 
 export default {
+  resolveTarget: parseGeminiModelVoice,
   async synthesize(text, model, credentials, _responseFormat, opts = {}) {
     if (!credentials?.apiKey) throw new Error("No Gemini API key configured");
     const { modelId, voiceId } = parseGeminiModelVoice(model);

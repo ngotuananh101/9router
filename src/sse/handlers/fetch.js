@@ -1,3 +1,5 @@
+import { enforceModelAvailability, filterAvailableComboMembers } from "../services/modelAvailability.js";
+import { stripWebModelKind } from "@/shared/utils/modelIdentity.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -12,7 +14,7 @@ import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
-import { handleComboChat, getComboModelsFromData } from "open-sse/services/combo.js";
+import { handleComboChat } from "open-sse/services/combo.js";
 import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAccess.js";
 import { assertPublicUrlResolved } from "@/shared/utils/ssrfGuard.js";
 
@@ -91,20 +93,23 @@ export async function handleFetch(request) {
 
   // Combo expansion: providerInput may be a combo name → run fallback/round-robin across providers
   const combos = await getCombos();
-  const comboModels = getComboModelsFromData(providerInput, combos);
+  const comboModels = combos.find(({ name }) => name === providerInput)?.models || null;
 
   // Per-key access control: the provider IS the model here, so a
   // restricted key needs the provider id (or the combo) on its list.
   const keyAccessDenied = await enforceKeyAccessProvider(await getKeyAccessContext(request), providerInput, comboModels);
   if (keyAccessDenied) return keyAccessDenied;
   if (comboModels) {
+    if (!comboModels.length) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Combo has no models");
+    const eligible = await filterAvailableComboMembers(comboModels, (policy, member) => policy.isDisabled(resolveProviderId(stripWebModelKind(member)), "fetch"));
+    if (eligible.response) return eligible.response;
     const comboStrategies = settings.comboStrategies || {};
     const comboStrategy = comboStrategies[providerInput]?.fallbackStrategy || settings.comboStrategy || "fallback";
     const comboStickyLimit = settings.comboStickyRoundRobinLimit;
     log.info("FETCH", `Combo "${providerInput}" with ${comboModels.length} providers (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
     return handleComboChat({
       body,
-      models: comboModels,
+      models: eligible.models,
       handleSingleModel: (b, m) => handleSingleProviderFetch(b, m, request, apiKey, settings),
       log,
       comboName: providerInput,
@@ -120,8 +125,10 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
   const targetUrl = body.url;
   const format = body.format;
   const maxCharacters = body.max_characters;
-  const providerId = resolveProviderId(providerInput);
+  const providerId = resolveProviderId(stripWebModelKind(providerInput));
   const resolvedProvider = AI_PROVIDERS[providerId];
+  const unavailable = await enforceModelAvailability(providerId, "fetch");
+  if (unavailable) return unavailable;
 
   if (!resolvedProvider) {
     log.warn("FETCH", "Unknown provider", { provider: providerInput });

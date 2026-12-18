@@ -1,4 +1,5 @@
 // Quota auto-ping scheduler: warms 5h windows by sending tiny opt-in requests right after reset.
+import { enforceModelAvailability } from "@/sse/services/modelAvailability.js";
 import "open-sse/index.js";
 
 import { getSettings, getProviderConnections, updateProviderConnection } from "@/lib/localDb";
@@ -254,6 +255,8 @@ async function pingConnection(conn, provider, providerConfig, handler, deps, sta
     if (wasPingedRecently(connection, providerConfig.minPingIntervalMs, now)) return;
     if (lastPingedResetKey === resetKey) return;
   }
+
+  if (await enforceModelAvailability(provider, providerConfig.pingModel)) return;
 
   // Retain a caught-up deadline on HTTP failures or thrown transport errors so
   // the failure cooldown delays its retry rather than discarding the cycle.

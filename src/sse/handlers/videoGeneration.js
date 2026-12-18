@@ -1,3 +1,4 @@
+import { enforceModelAvailability } from "../services/modelAvailability.js";
 import {
   getProviderCredentials,
   markAccountUnavailable,
@@ -16,8 +17,7 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 const NO_AUTH_VIDEO_PROVIDERS = new Set(["veoaifree-web"]);
 import * as log from "../utils/logger.js";
 
-// Video generation is xAI-only today; requests without a provider prefix
-// (bare model id, or multipart bodies we deliberately don't parse) land here.
+// Keep xAI as the default when the body does not identify a video provider.
 const DEFAULT_VIDEO_PROVIDER = "xai";
 
 /**
@@ -55,11 +55,7 @@ async function requireValidApiKey(request) {
   return null;
 }
 
-/**
- * Read the request body once, byte-preserving.
- * JSON bodies are additionally parsed so the `model` provider prefix can be
- * resolved (and stripped) — everything else is forwarded exactly as received.
- */
+/** Read once, retaining the original bytes unless the model needs rewriting. */
 async function readForwardableBody(request) {
   const contentType = request.headers.get("content-type") || "";
   if (contentType.includes("application/json")) {
@@ -70,18 +66,26 @@ async function readForwardableBody(request) {
     } catch {
       return { error: errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid JSON body") };
     }
-    return { raw, parsed, contentType };
+    return { raw, parsed, model: parsed?.model, contentType };
   }
-  // Multipart (or any other content type): forward the exact bytes — parsing
-  // and re-encoding FormData would change the multipart boundary.
-  const buf = Buffer.from(await request.arrayBuffer());
-  return { raw: buf, parsed: null, contentType };
+  const raw = Buffer.from(await request.arrayBuffer());
+  if (contentType.toLowerCase().startsWith("multipart/form-data")) {
+    try {
+      const form = await new Response(raw, { headers: { "Content-Type": contentType } }).formData();
+      const models = form.getAll("model");
+      if (models.length === 1 && typeof models[0] === "string" && models[0]) {
+        return { raw, form, model: models[0], contentType };
+      }
+    } catch {
+      // Treat malformed multipart as opaque, just like ambiguous multipart.
+    }
+  }
+  return { raw, contentType };
 }
 
-async function resolveVideoProvider(parsedBody) {
-  if (!parsedBody?.model) return { provider: DEFAULT_VIDEO_PROVIDER, model: null };
+async function resolveVideoProvider(modelStr) {
+  if (!modelStr) return { provider: DEFAULT_VIDEO_PROVIDER, model: null };
 
-  const modelStr = String(parsedBody.model);
   const modelInfo = await getModelInfo(modelStr);
   if (!modelInfo.provider) {
     return { error: errorResponse(HTTP_STATUS.BAD_REQUEST, "Combos are not supported for video generation") };
@@ -116,22 +120,30 @@ export async function handleVideoCreate(request, action) {
   const bodyInfo = await readForwardableBody(request);
   if (bodyInfo.error) return bodyInfo.error;
 
-  const resolved = await resolveVideoProvider(bodyInfo.parsed);
+  const requestedModel = bodyInfo.model ? String(bodyInfo.model) : "";
+  const resolved = await resolveVideoProvider(requestedModel);
   if (resolved.error) return resolved.error;
   const { provider, model } = resolved;
 
-  // Per-key access control: the routed provider/model must be listed. A body
-  // we cannot read a model from (multipart) is denied for restricted keys.
-  const keyAccessDenied = await enforceKeyAccessResolved(
-    await getKeyAccessContext(request), bodyInfo.parsed?.model ? String(bodyInfo.parsed.model) : "", provider, model
-  );
+  // Authorize the same target that will be forwarded. Restricted keys cannot
+  // send a body without a readable model.
+  const keyAccessDenied = await enforceKeyAccessResolved(await getKeyAccessContext(request), requestedModel, provider, model);
   if (keyAccessDenied) return keyAccessDenied;
+  const unavailable = await enforceModelAvailability(provider, model, { opaque: !model });
+  if (unavailable) return unavailable;
 
-  // Strip the provider prefix (e.g. "xai/grok-imagine-video") before forwarding;
-  // otherwise forward the original bytes untouched.
   let forwardBody = bodyInfo.raw;
-  if (bodyInfo.parsed && model && bodyInfo.parsed.model !== model) {
-    forwardBody = JSON.stringify({ ...bodyInfo.parsed, model });
+  let contentType = bodyInfo.contentType || null;
+  if (model && bodyInfo.model !== model) {
+    if (bodyInfo.form) {
+      bodyInfo.form.set("model", model);
+      // Pair the re-encoded bytes with their new boundary, including on retries.
+      const encoded = new Response(bodyInfo.form);
+      contentType = encoded.headers.get("content-type");
+      forwardBody = Buffer.from(await encoded.arrayBuffer());
+    } else {
+      forwardBody = JSON.stringify({ ...bodyInfo.parsed, model });
+    }
   }
 
   const preferredConnectionId = request.headers.get("x-connection-id") || null;
@@ -143,7 +155,7 @@ export async function handleVideoCreate(request, action) {
       provider,
       action,
       rawBody: forwardBody,
-      contentType: bodyInfo.contentType || null,
+      contentType,
       idempotencyKey: null,
       credentials: null,
       signal: request.signal,
@@ -178,7 +190,7 @@ export async function handleVideoCreate(request, action) {
       provider,
       action,
       rawBody: forwardBody,
-      contentType: bodyInfo.contentType || null,
+      contentType,
       idempotencyKey,
       credentials: refreshedCredentials,
       signal: request.signal,

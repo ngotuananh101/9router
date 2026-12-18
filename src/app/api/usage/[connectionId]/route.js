@@ -160,6 +160,11 @@ export async function GET(request, { params }) {
       return Response.json({ message: "Usage not available for this connection" });
     }
 
+    // Wallet balance is informational: no proxy relay, OAuth refresh, or rate-limit release.
+    if (connection.provider === "agentrouter") {
+      return Response.json(await getUsageForProvider(connection));
+    }
+
     // Resolve connection proxy config; force strictProxy=false so quota/refresh fall back to direct on failure
     const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
     const proxyOptions = {

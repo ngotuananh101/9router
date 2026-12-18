@@ -61,18 +61,23 @@ const PASSTHROUGH_FIELDS = [
   "pronunciation_dictionary_locators",
 ];
 
+function resolveTarget(model, options) {
+  let modelId = "eleven_flash_v2_5";
+  let voiceId = model;
+  if (model && model.includes("/")) [modelId, voiceId] = model.split("/");
+  // Embedded voice wins over the OpenAI-style voice field.
+  else if (/^eleven_/.test(model || "") && typeof options?.voice === "string" && options.voice) {
+    modelId = model;
+    voiceId = options.voice;
+  }
+  return { modelId, voiceId };
+}
+
 export default {
+  resolveTarget,
   async synthesize(text, model, credentials, responseFormat, { language, options } = {}) {
     if (!credentials?.apiKey) throw new Error("ElevenLabs API key required");
-    let modelId = "eleven_flash_v2_5";
-    let voiceId = model;
-    if (model && model.includes("/")) [modelId, voiceId] = model.split("/");
-    // OpenAI-style clients send the voice as its own field: "elevenlabs/eleven_v4" + voice.
-    // A voice inside the model string still wins; a bare non-model id stays the voice id.
-    else if (/^eleven_/.test(model || "") && typeof options?.voice === "string" && options.voice) {
-      modelId = model;
-      voiceId = options.voice;
-    }
+    const { modelId, voiceId } = resolveTarget(model, options);
 
     // response_format "json" is the router's base64 envelope, not a codec → mp3.
     const out = OUTPUT_FORMATS[responseFormat] || OUTPUT_FORMATS.mp3;

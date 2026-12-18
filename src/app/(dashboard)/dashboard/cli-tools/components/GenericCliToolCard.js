@@ -7,7 +7,8 @@ import BaseUrlSelect from "./BaseUrlSelect";
 import { rememberEndpoint } from "./cliEndpointPresets";
 import ApiKeySelect from "./ApiKeySelect";
 import { matchKnownEndpoint } from "./cliEndpointMatch";
-import { buildModelGroups, collectModelValues, LIVE_CATALOG_PROVIDERS } from "@/shared/utils/selectableModels";
+import { buildModelGroups, collectModelValues } from "@/shared/utils/selectableModels";
+import { fetchDashboardCatalogInputs } from "@/shared/utils/providerModelCatalog.js";
 import {
   PI_CONTEXT_WINDOWS,
   PI_MAX_TOKENS,
@@ -257,34 +258,25 @@ export default function GenericCliToolCard({
       }
     };
 
-    const [providersData, aliasData, customData, disabledData] = await Promise.all([
+    const [providersData, nodesData, aliasData, customData, disabledData] = await Promise.all([
       readJson("/api/providers"),
+      readJson("/api/provider-nodes"),
       readJson("/api/models/alias"),
       readJson("/api/models/custom"),
       readJson("/api/models/disabled"),
     ]);
-
-    const allConnections = providersData?.connections ?? activeProviders ?? [];
-    const connections = allConnections.filter((conn) => conn && conn.isActive !== false);
-
-    // Live per-account catalogs (cursor/cline/clinepass/zed) are not in the registry.
-    const liveModels = {};
-    await Promise.all(
-      LIVE_CATALOG_PROVIDERS.map(async (providerId) => {
-        const connectionIds = connections.filter((conn) => conn.provider === providerId).map((conn) => conn.id);
-        if (connectionIds.length === 0) return;
-        const lists = await Promise.all(connectionIds.map((id) => readJson(`/api/providers/${id}/models`)));
-        liveModels[providerId] = lists.flatMap((data) => (Array.isArray(data?.models) ? data.models : []));
-      })
-    );
-
+    if (!disabledData?.disabled || !Array.isArray(nodesData?.nodes)) {
+      throw new Error("Could not load the model catalog.");
+    }
+    const connections = Array.isArray(providersData?.connections) ? providersData.connections : activeProviders;
+    const catalogs = await fetchDashboardCatalogInputs(connections);
     const groups = buildModelGroups({
       connections,
-      allConnections,
-      modelAliases: aliasData?.aliases || {},
-      customModels: customData?.models || [],
-      disabledModels: disabledData?.disabled || {},
-      liveModels,
+      providerNodes: nodesData.nodes,
+      modelAliases: aliasData?.aliases,
+      customModels: customData?.models,
+      disabledModels: disabledData.disabled,
+      ...catalogs,
     });
 
     // Seeds for every model being added: the picker's own row when it carries

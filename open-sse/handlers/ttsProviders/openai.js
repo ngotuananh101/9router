@@ -4,18 +4,23 @@ import { PROVIDER_MEDIA } from "../../providers/index.js";
 
 const DEFAULT_TTS_MODEL = PROVIDER_MEDIA["openai"]?.ttsConfig?.defaultModel;
 
+function resolveTarget(model) {
+  let modelId = DEFAULT_TTS_MODEL;
+  let voiceId = "alloy";
+  if (model && model.includes("/")) {
+    const parts = model.split("/");
+    if (parts.length === 2) [modelId, voiceId] = parts;
+  } else if (model) {
+    voiceId = model;
+  }
+  return { modelId, voiceId };
+}
+
 export default {
+  resolveTarget,
   async synthesize(text, model, credentials) {
     if (!credentials?.apiKey) throw new Error("No OpenAI API key configured");
-
-    let ttsModel = DEFAULT_TTS_MODEL;
-    let voice = "alloy";
-    if (model && model.includes("/")) {
-      const parts = model.split("/");
-      if (parts.length === 2) [ttsModel, voice] = parts;
-    } else if (model) {
-      voice = model;
-    }
+    const { modelId: ttsModel, voiceId: voice } = resolveTarget(model);
 
     const baseUrl = (credentials.baseUrl || "https://api.openai.com").replace(/\/+$/, "");
     const res = await fetch(`${baseUrl}/v1/audio/speech`, {
