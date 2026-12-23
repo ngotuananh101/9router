@@ -29,7 +29,11 @@ it("writes quota credentials without exposing them in responses or export, and s
   expect(saved.status).toBe(200);
   const payload = await saved.json();
   expect(payload.connection.providerSpecificData).toMatchObject({ agentRouterUserId: "42", agentRouterHasAccessToken: true });
-  for (const result of [payload, await (await route.GET(null, ctx())).json(), await (await providers.GET()).json(), await db.exportDb()]) {
+  const picker = await (await providers.GET(new Request("http://localhost/api/providers?include=models"))).json();
+  expect(picker.liveModels).toEqual({});
+  expect(picker.connections[0].providerSpecificData.agentRouterHasAccessToken).toBe(true);
+  expect(JSON.stringify(picker)).not.toContain("runtime-key");
+  for (const result of [payload, picker, await (await route.GET(null, ctx())).json(), await (await providers.GET()).json(), await db.exportDb()]) {
     expect(JSON.stringify(result)).not.toContain(quotaToken);
   }
   expect((await put({ agentRouterAccessToken: "   " })).ok).toBe(true);
@@ -47,6 +51,21 @@ it("also validates quota credentials when creating a connection", async () => {
   }));
   expect(response.status).toBe(400);
   expect(await db.getProviderConnections()).toHaveLength(1);
+});
+
+it("shares the saved catalog between connection detail and picker without sending credentials", async () => {
+  const { saveProviderCatalog } = await import("@/lib/db/repos/connectionsRepo.js");
+  const detail = await import("@/app/api/providers/[id]/models/route.js");
+  const { buildModelGroups } = await import("@/shared/utils/selectableModels.js");
+  const created = await db.createProviderConnection({ provider: "zed", authType: "apikey", name: "Cached", apiKey: "catalog-secret" });
+  const account = await db.getProviderConnectionById(created.id);
+  const models = [{ id: "only-live", name: "Only Live" }];
+  expect(await saveProviderCatalog(account, { provider: "zed", models, syncedAt: Date.now() })).toBe(true);
+  const result = await (await detail.GET(null, { params: Promise.resolve({ id: account.id }) })).json();
+  const picker = await (await providers.GET(new Request("http://localhost/api/providers?include=models"))).json();
+  expect(result.models).toEqual(models);
+  expect(buildModelGroups(picker).zed.models.map(({ id }) => id)).toEqual(["only-live"]);
+  expect(JSON.stringify([result, picker])).not.toContain("catalog-secret");
 });
 
 it.each([{ agentRouterUserId: "0" }, { agentRouterUserId: "42\r\nOther: bad" }, { agentRouterAccessToken: { invalid: true } }, { agentRouterAccessToken: "bad\nheader" }])("rejects malformed quota credentials", async (data) => {

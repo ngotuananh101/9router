@@ -44,7 +44,8 @@ describe("deepseek-v4-1-flash capabilities (#4293)", () => {
 
 // ── #4244 LIVE_CATALOG_PROVIDERS includes zed ────────────────────────────
 import fs from "fs";
-import { fetchDashboardCatalogInputs, LIVE_CATALOG_PROVIDERS } from "@/shared/utils/providerModelCatalog.js";
+import { fetchDashboardCatalogInputs } from "@/shared/utils/providerModelCatalog.js";
+import { LIVE_CATALOG_PROVIDERS } from "@/shared/utils/selectableModels.js";
 
 // Keep Zed on the same live discovery path as the other dashboard providers.
 describe("LIVE_CATALOG_PROVIDERS includes zed (#4244)", () => {
@@ -72,9 +73,7 @@ describe("LIVE_CATALOG_PROVIDERS includes zed (#4244)", () => {
   it("loads live Zed models for connected accounts", async () => {
     const model = { id: "zed-model", name: "Zed Model" };
     const catalogs = await fetchDashboardCatalogInputs([{ provider: "zed", id: "zed-account" }], {
-      fetcher: async (url) => url === "/api/providers/zed-account/models"
-        ? Response.json({ models: [model] })
-        : Response.json({}, { status: 404 }),
+      liveModels: { zed: [model] },
     });
     expect(catalogs.liveModels.zed).toEqual([model]);
   });

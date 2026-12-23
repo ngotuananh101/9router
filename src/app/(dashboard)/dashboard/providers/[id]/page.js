@@ -11,10 +11,11 @@ import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { translate } from "@/i18n/runtime";
+import { mergeCatalogModels, supportsLiveCatalog } from "@/shared/utils/selectableModels";
 import { fetchSuggestedModels } from "@/shared/utils/providerModelsFetcher";
 import { normalizeModelId } from "@/shared/utils/modelIdentity.js";
 import {
-  fetchProviderCatalogSupplement, fetchProviderLiveCatalog, providerModelBlockSet,
+  fetchProviderCatalogSupplement, providerModelBlockSet,
   resolveProviderCatalog, resolveProviderModelRows, storedProviderModelIds,
 } from "@/shared/utils/providerModelCatalog.js";
 import ModelRow from "./ModelRow";
@@ -82,8 +83,10 @@ export default function ProviderDetailPage() {
   const [thinkingMode, setThinkingMode] = useState("auto");
   const [autoPing, setAutoPing] = useState({ enabled: false, connections: {}, schedules: {} });
   const [scheduleConnection, setScheduleConnection] = useState(null);
-  const [suggestedModels, setSuggestedModels] = useState([]);
+  const [suggestions, setSuggestions] = useState(null);
   const [liveCatalog, setLiveCatalog] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const catalogRequest = useRef(null);
   const [kiloFreeModels, setKiloFreeModels] = useState([]);
   const [disabledModels, setDisabledModels] = useState({});
   const [agentRouterCatalog, setAgentRouterCatalog] = useState(null);
@@ -200,10 +203,16 @@ export default function ProviderDetailPage() {
   // login modal or a server-side proxy that saves the connection itself are not wired yet.
   const supportsReconnect = isOAuth && !RECONNECT_UNSUPPORTED_PROVIDERS.has(providerId);
   const isFreeNoAuth = !!FREE_PROVIDERS[providerId]?.noAuth;
+  const catalogConnection = connections.find((conn) => conn.provider === providerId && supportsLiveCatalog(conn));
+  const catalogId = catalogConnection?.id;
+  const catalogUpdatedAt = catalogConnection?.updatedAt;
+  const catalog = catalogId && liveCatalog?.providerId === providerId && liveCatalog.id === catalogId ? liveCatalog : null;
+  const refreshingModels = refreshing || !catalog;
+  const suggestedModels = !catalogId && suggestions?.providerId === providerId ? suggestions.models : [];
   const providerAlias = getProviderAlias(providerId);
   const snapshot = providerId === "agentrouter" ? agentRouterCatalog : null;
   const models = resolveProviderCatalog(providerId, {
-    live: liveCatalog?.providerId === providerId ? liveCatalog.models : undefined,
+    live: catalog?.models,
     supplemental: providerId === "kilocode" ? kiloFreeModels : snapshot?.models,
     customModels,
     alias: providerAlias,
@@ -238,7 +247,7 @@ export default function ProviderDetailPage() {
   const { builtIn: allModels, custom: customModelRows } = resolveProviderModelRows({
     catalog: models, customModels, modelAliases, alias: providerStorageAlias, includeVision: !isCompatible,
   });
-  const isModelDisabled = (id) => disabledSet.has(normalizeModelId(id));
+  const isModelDisabled = (id) => disabledSet.has("*") || disabledSet.has(normalizeModelId(id));
   const isModelUnavailable = (id) => unavailable.has(normalizeModelId(id));
   const isModelActive = (id) => !isModelDisabled(id) && !isModelUnavailable(id);
   const activeModelIds = [...allModels, ...customModelRows].filter(({ id }) => isModelActive(id)).map(({ id }) => id);
@@ -525,20 +534,50 @@ export default function ProviderDetailPage() {
     fetchDisabledModels();
   }, [fetchConnections, fetchAliases, fetchCustomModels, fetchDisabledModels]);
 
-  useEffect(() => {
+  const loadCatalog = useCallback(async (force = false) => {
+    if (!catalogId) return;
+    catalogRequest.current?.abort();
     const controller = new AbortController();
-    fetchProviderLiveCatalog(providerId, connections, { signal: controller.signal }).then((catalog) => {
-      if (!controller.signal.aborted) setLiveCatalog({ providerId, ...catalog });
-    });
-    return () => controller.abort();
-  }, [providerId, connections]);
+    catalogRequest.current = controller;
+    const { signal } = controller;
+    try {
+      const response = await fetch(`/api/providers/${encodeURIComponent(catalogId)}/models`, {
+        method: force ? "POST" : "GET", cache: "no-store", signal,
+      });
+      const data = await response.json();
+      if (signal.aborted) return;
+      if (!response.ok || data.provider !== providerId) throw new Error(data.error || "Could not load models");
+      const prefixed = ["nous", "qoder", "qoder-cn"].includes(providerId);
+      const rows = (data.models || []).map((model) => prefixed && model.id.startsWith(`${providerId}/`)
+        ? { ...model, id: model.id.slice(providerId.length + 1) }
+        : model);
+      setLiveCatalog({ providerId, id: catalogId, models: mergeCatalogModels(providerId, rows),
+        syncedAt: data.syncedAt, warning: data.warning });
+    } catch (error) {
+      if (!signal.aborted) setLiveCatalog((previous) => ({
+        ...(previous?.providerId === providerId && previous.id === catalogId ? previous : {}),
+        providerId, id: catalogId, warning: error.message,
+      }));
+    } finally {
+      if (!signal.aborted) setRefreshing(false);
+    }
+  }, [catalogId, providerId]);
+
+  useEffect(() => {
+    loadCatalog();
+    return () => catalogRequest.current?.abort();
+  }, [loadCatalog, catalogUpdatedAt]);
 
   // Fetch suggested models from provider's public API (if configured)
   useEffect(() => {
     const fetcher = (OAUTH_PROVIDERS[providerId] || APIKEY_PROVIDERS[providerId] || FREE_PROVIDERS[providerId] || FREE_TIER_PROVIDERS[providerId])?.modelsFetcher;
-    if (!fetcher) return;
-    fetchSuggestedModels(fetcher).then(setSuggestedModels);
-  }, [providerId]);
+    if (loading || !fetcher || catalogId) return;
+    let cancelled = false;
+    fetchSuggestedModels(fetcher).then((models) => {
+      if (!cancelled) setSuggestions({ providerId, models });
+    });
+    return () => { cancelled = true; };
+  }, [providerId, loading, catalogId]);
 
   const handleSetAlias = async (modelId, alias, providerAliasOverride = providerAlias) => {
     const fullModel = `${providerAliasOverride}/${modelId}`;
@@ -617,7 +656,7 @@ export default function ProviderDetailPage() {
 
     setImportingQoderModels(true);
     try {
-      const res = await fetch(`/api/providers/${activeConnection.id}/models`);
+      const res = await fetch(`/api/providers/${activeConnection.id}/models`, { cache: "no-store" });
       const data = await res.json();
       if (!res.ok) {
         alert(data.error || translate("Failed to fetch models"));
@@ -691,7 +730,7 @@ export default function ProviderDetailPage() {
     }
     setImportingClineModels(true);
     try {
-      const res = await fetch(`/api/providers/${activeConnection.id}/models`);
+      const res = await fetch(`/api/providers/${activeConnection.id}/models`, { cache: "no-store" });
       const data = await res.json();
       if (!res.ok) {
         alert(data.error || translate("Failed to fetch models"));
@@ -1385,7 +1424,8 @@ export default function ProviderDetailPage() {
                   key={m.id}
                   onClick={() => handleEnableModel(m.id)}
                   className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
-                  title="Restore model"
+                  disabled={disabledSet.has("*")}
+                  title={disabledSet.has("*") ? "Use Active All to restore this provider" : "Restore model"}
                 >
                   <span className="material-symbols-outlined text-[13px]">add</span>
                   {m.id}
@@ -1853,8 +1893,20 @@ export default function ProviderDetailPage() {
               </div>
             )}
           </div>
-          {!isCompatible && (
-            <div className="flex gap-2">
+          {(!isCompatible || disabledSet.has("*")) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {catalogId && (
+                <>
+                  {catalog?.syncedAt && (
+                    <span className="text-xs text-text-muted">
+                      {translate("Last sync")} {new Date(catalog.syncedAt).toLocaleString()}
+                    </span>
+                  )}
+                  <Button size="sm" variant="secondary" icon="refresh" disabled={refreshingModels} onClick={() => { setRefreshing(true); loadCatalog(true); }}>
+                    {refreshingModels ? translate("Syncing...") : translate("Refresh")}
+                  </Button>
+                </>
+              )}
               {disabledRows.length > 0 && (
                 <Button size="sm" variant="secondary" icon="restart_alt" onClick={handleEnableAll}>
                   Active All
@@ -1897,8 +1949,8 @@ export default function ProviderDetailPage() {
             })()}
           </div>
         )}
-        {providerId === "zed" && liveCatalog?.providerId === providerId && !!liveCatalog.warning && (
-          <p className="text-xs text-red-500 mb-3 break-words">{liveCatalog.warning}</p>
+        {!!catalog?.warning && (
+          <p className="text-xs text-red-500 mb-3 break-words">{catalog.warning}</p>
         )}
         {renderModelsSection()}
       </Card>

@@ -61,7 +61,7 @@ describe("ModelSelectModal catalog for deactivated providers", () => {
   it("loads all connections and delegates filtering to the shared picker catalog", () => {
     const fileUrl = new URL("../../src/shared/components/ModelSelectModal.js", import.meta.url);
     const src = fs.readFileSync(fileUrl, "utf-8");
-    expect(src).toContain('readJson("/api/providers")');
+    expect(src).toContain('readJson("/api/providers?include=models")');
     expect(src).toMatch(/return buildModelGroups\(/);
   });
 });

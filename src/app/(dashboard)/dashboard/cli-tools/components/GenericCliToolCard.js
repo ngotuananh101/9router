@@ -259,7 +259,7 @@ export default function GenericCliToolCard({
     };
 
     const [providersData, nodesData, aliasData, customData, disabledData] = await Promise.all([
-      readJson("/api/providers"),
+      readJson("/api/providers?include=models"),
       readJson("/api/provider-nodes"),
       readJson("/api/models/alias"),
       readJson("/api/models/custom"),
@@ -269,7 +269,7 @@ export default function GenericCliToolCard({
       throw new Error("Could not load the model catalog.");
     }
     const connections = Array.isArray(providersData?.connections) ? providersData.connections : activeProviders;
-    const catalogs = await fetchDashboardCatalogInputs(connections);
+    const catalogs = await fetchDashboardCatalogInputs(connections, { liveModels: providersData?.liveModels });
     const groups = buildModelGroups({
       connections,
       providerNodes: nodesData.nodes,

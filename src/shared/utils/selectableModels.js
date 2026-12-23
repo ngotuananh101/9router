@@ -1,4 +1,5 @@
-import { getModelKind } from "@/shared/constants/models";
+import { filterAvailableAccounts, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
+import { getModelsByProviderId, getModelKind } from "@/shared/constants/models";
 import { normalizeModelId } from "@/shared/utils/modelIdentity.js";
 import { providerModelBlockSet, resolveProviderCatalog, resolveProviderModelRows } from "@/shared/utils/providerModelCatalog.js";
 import {
@@ -26,7 +27,67 @@ export const PROVIDER_ORDER = [
 export const NO_AUTH_PROVIDER_IDS = Object.keys(AI_PROVIDERS)
   .filter((id) => AI_PROVIDERS[id].noAuth && !AI_PROVIDERS[id].hidden);
 
-export { LIVE_CATALOG_PROVIDERS } from "@/shared/utils/providerModelCatalog.js";
+// Only these registry validation URLs are also OpenAI-style model catalogs.
+export const REGISTRY_MODEL_ENDPOINTS = [
+  "api-airforce", "baidu", "bazaarlink", "bluesminds", "deeprelay", "featherless",
+  "kilo-gateway", "llm7", "morph", "opendesign-go", "poolside", "qwencloud", "sambanova",
+  "sensenova", "sensenova-intl", "tencent", "tokenrouter", "venice", "xiaomi-mimo",
+];
+
+export const LIVE_CATALOG_PROVIDERS = [
+  ...REGISTRY_MODEL_ENDPOINTS,
+  "cursor", "cline", "clinepass", "zed", "claude", "commandcode", "codebuddy-cn", "codebuddy-intl",
+  "antigravity", "codex", "gemini-cli", "github", "grok-cli", "kiro", "kimchi", "qoder", "qoder-cn",
+  "agnes", "alicode", "alicode-intl", "alims-intl", "anthropic", "atria", "bai", "byteplus",
+  "cerebras", "chutes", "cohere", "dahl", "deepseek", "fireworks", "gemini", "groq", "hyperbolic",
+  "minimax", "mistral", "muse", "nebius", "nous", "nvidia", "ollama", "ollama-local", "openai",
+  "openrouter", "perplexity", "perplexity-agent", "siliconflow", "synthetic", "together",
+  "tokenharbor", "vercel-ai-gateway", "volcengine-ark", "xai", "blackbox", "xiaomi-tokenplan",
+  "glm", "glm-cn", "kimi", "minimax-code", "minimax-code-global", "opencode-go", "opencode-zen", "kilocode", "alitp-intl",
+];
+
+const BAD_STATUSES = new Set(["error", "expired", "failed", "invalid"]);
+
+export function selectCatalogAccount(connections, lastFailed) {
+  const now = Date.now();
+  const available = filterAvailableAccounts(connections).filter((conn) => {
+    if (conn.isActive === false || BAD_STATUSES.has(conn.testStatus) || getEarliestModelLockUntil(conn)) return false;
+    const expiresAt = conn.expiresAt || conn.tokenExpiresAt;
+    if (!conn.apiKey && !conn.refreshToken && expiresAt && new Date(expiresAt).getTime() <= now) return false;
+    return true;
+  });
+  // Preserve connection priority within each health tier.
+  const healthy = (conn) => conn.testStatus === "active" || conn.testStatus === "success";
+  const ordered = [...available.filter(healthy), ...available.filter((conn) => !healthy(conn))];
+  const index = ordered.findIndex((conn) => conn.id === lastFailed);
+  return ordered[index + 1] || ordered[0];
+}
+
+export function supportsLiveCatalog(connection) {
+  return LIVE_CATALOG_PROVIDERS.includes(connection.provider) && connection.isActive !== false;
+}
+
+export function mergeCatalogModels(provider, models) {
+  const byId = new Map(models.map((model) => [model.id, model]));
+  if (!byId.size) return [];
+  for (const model of getModelsByProviderId(provider)) {
+    if (byId.has(model.id)) continue;
+    const kind = getModelKind(model);
+    const base = model.upstreamModelId || (model.id.endsWith("[1m]") && model.id.slice(0, -4));
+    if ((kind && kind !== "llm") || (base && byId.has(base))) {
+      byId.set(model.id, model);
+    }
+  }
+  return [...byId.values()];
+}
+
+export function activeCatalogProviders(connections) {
+  return new Set(connections.filter(supportsLiveCatalog).map((conn) => conn.provider));
+}
+
+export function catalogModelsByProvider(catalogs) {
+  return Object.fromEntries([...catalogs].map(([id, entry]) => [id, mergeCatalogModels(id, entry.models)]));
+}
 
 /**
  * Capabilities carried by a live catalog row, when the provider reports any.
@@ -42,7 +103,7 @@ export const liveModelCaps = (model) => {
     isVL === undefined &&
     isReasoning === undefined &&
     contextLength === undefined &&
-    maxTokens === undefined &&
+    maxTokens === undefined && model.maxOutputTokens === undefined &&
     !hasLevels
   ) {
     return undefined;
@@ -51,7 +112,7 @@ export const liveModelCaps = (model) => {
     vision: isVL === true,
     reasoning: isReasoning === true,
     contextWindow: contextLength,
-    maxOutput: maxTokens,
+    maxOutput: model.maxOutputTokens ?? maxTokens,
     ...(hasLevels ? { thinking_levels } : {}),
   };
 };
@@ -259,7 +320,7 @@ export function buildModelGroups({
       : null;
     group.models = group.models.filter(({ id, value }) => {
       const normalized = normalizeModelId(id);
-      return !disabled.has(normalized) && !unavailable.has(normalized) &&
+      return !disabled.has("*") && !disabled.has(normalized) && !unavailable.has(normalized) &&
         (!allowed || allowed.has(id) || allowed.has(value) || allowed.has(`${providerId}/${id}`) ||
           allowed.has(`${getProviderAlias(providerId)}/${id}`));
     });

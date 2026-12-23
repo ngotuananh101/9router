@@ -58,7 +58,7 @@ function OpenModelSelectModal({
     });
     async function loadCatalog() {
       const [providers, nodes, custom, disabled, aliases] = await Promise.all([
-        readJson("/api/providers"),
+        readJson("/api/providers?include=models"),
         readJson("/api/provider-nodes"),
         readJson("/api/models/custom"),
         readJson("/api/models/disabled"),
@@ -71,7 +71,7 @@ function OpenModelSelectModal({
         return;
       }
       const connections = Array.isArray(providers?.connections) ? providers.connections : fallbackProviders.current;
-      const catalogs = await fetchDashboardCatalogInputs(connections, { signal });
+      const catalogs = await fetchDashboardCatalogInputs(connections, { signal, liveModels: providers?.liveModels });
       if (!signal.aborted) setCatalog({ connections, nodes, custom, disabled, aliases, catalogs });
     }
     loadCatalog().catch(() => {

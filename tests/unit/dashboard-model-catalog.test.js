@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildModelGroups } from "@/shared/utils/selectableModels.js";
-import { fetchDashboardCatalogInputs, fetchProviderLiveCatalog } from "@/shared/utils/providerModelCatalog.js";
+import { fetchDashboardCatalogInputs } from "@/shared/utils/providerModelCatalog.js";
 
 const row = (id, extra = {}) => ({ id, name: id, ...extra });
 const connection = (provider, enabledModels, extra = {}) => ({
@@ -74,21 +74,27 @@ describe("dashboard model catalog", () => {
     expect(groups[node.id].models.map(({ value }) => value)).toEqual(["my-local/chat", "my-local/legacy"]);
   });
 
-  it("merges active live catalogs even if another active account fails", async () => {
+  it("uses the saved catalog without refetching every connection, while loading AgentRouter separately", async () => {
     const calls = [];
-    const fetcher = async (url) => {
-      calls.push(url);
-      if (url.includes("/failed/")) throw new Error("Offline");
-      const models = url.includes("/second/") ? [row("alpha"), row("beta")] : [row("alpha")];
-      return Response.json({ models });
-    };
     const accounts = ["first", "second", "failed", "paused", "first"].map((id) =>
       connection("zed", undefined, { id, isActive: id !== "paused" }));
-    const detail = await fetchProviderLiveCatalog("zed", accounts, { fetcher });
-    const picker = await fetchDashboardCatalogInputs(accounts, { fetcher });
-    expect(detail.models.map(({ id }) => id)).toEqual(["alpha", "beta"]);
+    accounts.push(connection("agentrouter"));
+    const picker = await fetchDashboardCatalogInputs(accounts, {
+      liveModels: { zed: [row("alpha"), row("beta")] },
+      fetcher: async (url) => {
+        calls.push(url);
+        return Response.json({ models: [row("synced")] });
+      },
+    });
     expect(ids("zed", { connections: accounts, ...picker })).toEqual(["alpha", "beta"]);
-    expect(calls).toEqual(["first", "second", "failed", "first", "second", "failed"].map((id) => `/api/providers/${id}/models`));
+    expect(ids("agentrouter", { connections: accounts, ...picker })).toContain("synced");
+    expect(calls).toEqual(["/api/providers/agentrouter/sync-models"]);
+  });
+
+  it("excludes every cached model when the provider is disabled", () => {
+    expect(ids(provider, {
+      connections: [connection(provider)], liveModels, disabledModels: { openai: ["*"] },
+    })).toEqual([]);
   });
 
   it("uses static AgentRouter models before the first sync", async () => {

@@ -40,7 +40,7 @@ vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => {
 } }));
 vi.mock("@/lib/db/repos/combosRepo.js", () => ({ getCombos: async () => fx.combos }));
 vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: async (k) => fx.keys[k] || null }));
-vi.mock("@/lib/usageDb.js", () => ({ saveRequestUsage: vi.fn() }));
+vi.mock("@/lib/usageDb.js", () => ({ saveRequestUsage: vi.fn(async () => {}) }));
 vi.mock("@/sse/services/auth.js", () => ({
   getProviderCredentials: mocks.getProviderCredentials,
   markAccountUnavailable: vi.fn(async () => ({ shouldFallback: false })),
@@ -348,6 +348,14 @@ describe("global model availability", () => {
     const response = await chat(model, "sk-open");
     expect(response.status).toBe(403);
     expect((await response.json()).error.code).toBe("model_disabled");
+    expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
+  });
+
+  it("blocks a provider wildcard before direct or combo dispatch", async () => {
+    fx.disabled = { openai: ["*"] };
+    for (const target of ["openai/model-b", "Main"]) {
+      expect((await chat(target, "sk-open")).status).toBe(403);
+    }
     expect(mocks.getProviderCredentials).not.toHaveBeenCalled();
   });
 
