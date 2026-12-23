@@ -357,6 +357,14 @@ export function getHiddenQuotaRows(provider, quotas = [], quotaVisibility = {}) 
   return quotas.filter((quota) => hidden.has(getQuotaVisibilityKey(quota)));
 }
 
+export function formatCreditBalance({ total, currency, quotaUnits }) {
+  if (currency === "quota units") return `${total.toLocaleString()} quota units`;
+  if (!Number.isSafeInteger(quotaUnits)) return `Credit: ${total.toFixed(2)} ${currency || ""}`;
+  // A nonzero balance below one cent must not look depleted.
+  const amount = total !== 0 && Math.abs(total) < 0.01 ? String(total) : total.toFixed(2);
+  return `${quotaUnits.toLocaleString()} quota units · ${amount} ${currency}`;
+}
+
 /**
  * Parse provider-specific quota structures into normalized array
  * @param {string} provider - Provider name (github, antigravity, codex, kiro, claude)
@@ -864,6 +872,7 @@ export function parseQuotaData(provider, data) {
               message: quota.message,
               isCreditBalance: quota.isCreditBalance,
               currency: quota.currency,
+              ...(Number.isSafeInteger(quota.quotaUnits) ? { quotaUnits: quota.quotaUnits } : {}),
             });
           });
         }

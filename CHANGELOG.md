@@ -1,7 +1,7 @@
 # Unreleased
 
 ## Features
-- **AgentRouter**: sync models across active connections and display the balance for each configured New API / One API account on the Quota page.
+- **AgentRouter**: sync models across active connections and show New API / One API quota units alongside the converted balance on the Quota page. Set quota units per USD in Edit Connection or leave blank for automatic conversion.
 - **Models**: reject requests to disabled models before dispatch and skip disabled combo members. Removing a custom model or alias also removes its references from combos.
 - **Compatible providers**: add a "Send as Claude Code" switch to Anthropic-compatible provider nodes, sending requests with the full Claude Code fingerprint (URL suffix, auth header, custom headers) so gateways that only accept original Claude Code requests work without a new built-in provider
 - **Compatible providers**: add a "Send as Codex" switch to OpenAI-compatible provider nodes with API Type Responses, sending requests with the full Codex CLI fingerprint (originator, User-Agent, version) so gateways that only accept original Codex requests work without a new built-in provider; the custom-headers editor is removed from both compatible modals, keeping only the switch (plus URL suffix and auth fields on Claude)

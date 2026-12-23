@@ -1,7 +1,22 @@
+// A blank field restores automatic conversion. Reject non-decimal coercions (e.g. true, [1], 0x10).
+export function parseAgentRouterQuotaPerUnit(value) {
+  const input = typeof value === "string" ? value.trim() : value;
+  if (input === "" || input === null) return null;
+  const decimal = typeof input === "string" && /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(input);
+  const divisor = decimal ? Number(input) : input;
+  return Number.isFinite(divisor) && divisor > 0 ? divisor : NaN;
+}
+
 export function normalizeAgentRouterCredentials(provider, incoming) {
   const fields = incoming && typeof incoming === "object" && !Array.isArray(incoming) ? incoming : {};
-  const { agentRouterUserId, agentRouterAccessToken, agentRouterHasAccessToken, ...data } = fields;
+  const { agentRouterUserId, agentRouterAccessToken, agentRouterHasAccessToken, agentRouterQuotaPerUnit, ...data } = fields;
   if (provider !== "agentrouter") return { data };
+
+  if (agentRouterQuotaPerUnit !== undefined) {
+    const divisor = parseAgentRouterQuotaPerUnit(agentRouterQuotaPerUnit);
+    if (Number.isNaN(divisor)) return { error: "Quota units per USD must be a positive number." };
+    data.agentRouterQuotaPerUnit = divisor;
+  }
 
   if (agentRouterUserId !== undefined) {
     const id = typeof agentRouterUserId === "string" ? agentRouterUserId.trim() : agentRouterUserId;

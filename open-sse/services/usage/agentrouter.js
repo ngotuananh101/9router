@@ -28,13 +28,18 @@ export async function getAgentRouterUsage(providerSpecificData) {
   try {
     const { id, quota } = await read("/api/user/self", { Authorization: `Bearer ${token}`, "New-Api-User": String(userId) });
     if ((id !== undefined && String(id) !== String(userId)) || !Number.isSafeInteger(quota)) return UNAVAILABLE;
-    const status = await read("/api/status").catch(() => null);
-    const unit = status?.quota_per_unit;
-    const display = status?.quota_display_type;
+    // An explicit divisor is always units per USD, independent of the gateway's display currency.
+    const divisor = providerSpecificData.agentRouterQuotaPerUnit;
+    const manual = Number.isFinite(divisor) && divisor > 0;
+    const status = manual ? null : await read("/api/status").catch(() => null);
+    const unit = manual ? divisor : status?.quota_per_unit;
+    const display = manual ? "USD" : status?.quota_display_type;
     const rate = display === "USD" ? 1 : display === "CNY" ? status?.usd_exchange_rate : null;
     const converted = Number.isFinite(unit) && unit > 0 && Number.isFinite(rate) && rate > 0 ? quota / unit * rate : NaN;
-    const hasCurrency = Number.isFinite(converted);
-    return { quotas: { Balance: { total: hasCurrency ? converted : quota, currency: hasCurrency ? display : "quota units", isCreditBalance: true } } };
+    const balance = Number.isFinite(converted)
+      ? { total: converted, currency: display, quotaUnits: quota }
+      : { total: quota, currency: "quota units" };
+    return { quotas: { Balance: { ...balance, isCreditBalance: true } } };
   } catch {
     return UNAVAILABLE;
   }

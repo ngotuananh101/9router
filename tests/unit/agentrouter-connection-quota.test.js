@@ -44,6 +44,26 @@ it("writes quota credentials without exposing them in responses or export, and s
   expect((await db.getProviderConnectionById(connection.id)).providerSpecificData.agentRouterAccessToken).toBeUndefined();
 });
 
+it("saves a numeric quota divisor, retains it on partial edits and clears it for automatic conversion", async () => {
+  const saved = await put({ agentRouterAccessToken: quotaToken, agentRouterUserId: "42", agentRouterQuotaPerUnit: " 250000.5 " });
+  expect((await saved.json()).connection.providerSpecificData.agentRouterQuotaPerUnit).toBe(250000.5);
+  await put({ agentRouterAccessToken: "" });
+  const detail = await (await route.GET(null, ctx())).json();
+  expect(detail.connection.providerSpecificData).toMatchObject({ agentRouterQuotaPerUnit: 250000.5, agentRouterHasAccessToken: true });
+  expect(JSON.stringify(detail)).not.toContain(quotaToken);
+  expect((await put({ agentRouterQuotaPerUnit: "" })).ok).toBe(true);
+  const data = (await db.getProviderConnectionById(connection.id)).providerSpecificData;
+  expect(data.agentRouterQuotaPerUnit).toBeUndefined();
+  expect(data.agentRouterAccessToken).toBe(quotaToken);
+});
+
+it.each([[0], [-1], ["NaN"], ["1e999"], ["0x10"], [true], [[100]], [{}]])(
+  "rejects invalid quota divisor %j",
+  async (agentRouterQuotaPerUnit) => {
+    expect((await put({ agentRouterQuotaPerUnit })).status).toBe(400);
+  },
+);
+
 it("also validates quota credentials when creating a connection", async () => {
   const response = await providers.POST(new Request("http://localhost/api/providers", {
     method: "POST",

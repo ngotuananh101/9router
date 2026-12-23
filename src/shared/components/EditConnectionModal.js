@@ -9,6 +9,7 @@ import Badge from "@/shared/components/Badge";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, AI_PROVIDERS } from "@/shared/constants/providers";
 import Select from "@/shared/components/Select";
 import AzureDeploymentPoolFields from "@/shared/components/AzureDeploymentPoolFields";
+import { parseAgentRouterQuotaPerUnit } from "@/lib/agentRouterCredentials.js";
 import { getAzureDeploymentPool, parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js";
 
 export default function EditConnectionModal({ isOpen, connection, proxyPools, onSave, onClose, onReconnect }) {
@@ -30,6 +31,8 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
   const [awsData, setAwsData] = useState({ profile: "", region: "", accessKeyId: "", sessionToken: "" });
   const [clearAwsSessionToken, setClearAwsSessionToken] = useState(false);
   const [agentRouterUserId, setAgentRouterUserId] = useState("");
+  const [agentRouterQuotaPerUnit, setAgentRouterQuotaPerUnit] = useState("");
+  const invalidQuotaDivisor = connection?.provider === "agentrouter" && Number.isNaN(parseAgentRouterQuotaPerUnit(agentRouterQuotaPerUnit));
   const [agentRouterAccessToken, setAgentRouterAccessToken] = useState("");
   const [clearAgentRouterAccessToken, setClearAgentRouterAccessToken] = useState(false);
   const [region, setRegion] = useState("");
@@ -71,6 +74,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
         setClearAwsSessionToken(false);
       }
       setAgentRouterUserId(connection.providerSpecificData?.agentRouterUserId || "");
+      setAgentRouterQuotaPerUnit(String(connection.providerSpecificData?.agentRouterQuotaPerUnit ?? ""));
       setAgentRouterAccessToken("");
       setClearAgentRouterAccessToken(false);
       // Load region for providers that support it (e.g. xiaomi-tokenplan)
@@ -219,6 +223,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
       if (connection.provider === "agentrouter") {
         updates.providerSpecificData = {
           agentRouterUserId,
+          agentRouterQuotaPerUnit,
           agentRouterAccessToken: clearAgentRouterAccessToken ? null : agentRouterAccessToken,
         };
       }
@@ -348,6 +353,15 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
                 Remove saved access token
               </label>
             )}
+            <Input
+              label="Quota units per USD"
+              inputMode="decimal"
+              placeholder="Automatic"
+              value={agentRouterQuotaPerUnit}
+              onChange={(event) => setAgentRouterQuotaPerUnit(event.target.value)}
+              error={invalidQuotaDivisor ? "Enter a number greater than zero." : undefined}
+              hint="USD balance = quota units ÷ this value. Leave blank to use AgentRouter’s conversion settings."
+            />
           </section>
         )}
 
@@ -426,7 +440,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
         )}
 
         <div className="flex gap-2">
-          <Button onClick={handleSubmit} fullWidth disabled={saving || (isAzure && azureData.deploymentMode === "pool" && !azurePool.length)}>{saving ? "Saving..." : "Save"}</Button>
+          <Button onClick={handleSubmit} fullWidth disabled={saving || invalidQuotaDivisor || (isAzure && azureData.deploymentMode === "pool" && !azurePool.length)}>{saving ? "Saving..." : "Save"}</Button>
           <Button onClick={onClose} variant="ghost" fullWidth>Cancel</Button>
         </div>
       </div>

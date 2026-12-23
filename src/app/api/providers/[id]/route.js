@@ -148,6 +148,7 @@ export async function PUT(request, { params }) {
       delete updateData.providerSpecificData.agentRouterHasAccessToken;
       if (incomingProviderSpecificData.agentRouterAccessToken === null) delete updateData.providerSpecificData.agentRouterAccessToken;
       if (incomingProviderSpecificData.agentRouterUserId === null) delete updateData.providerSpecificData.agentRouterUserId;
+      if (incomingProviderSpecificData.agentRouterQuotaPerUnit === null) delete updateData.providerSpecificData.agentRouterQuotaPerUnit;
 
       if (proxyConfig.hasAnyProxyField) {
         updateData.providerSpecificData.connectionProxyEnabled = proxyConfig.connectionProxyEnabled;
