@@ -198,3 +198,32 @@ untouched); modal changes are verified by lint plus Ponta's manual check
   re-applies the preset).
 - Claude fingerprint plan:
   docs/superpowers/plans/2026-11-19-custom-compatible-claude-fingerprint.md
+
+## Amendment 2026-12-25: engine fingerprint completion
+
+Gateways restricted to official Codex clients (codex_cli_only; e.g.
+Xingchi / Wei-Shaw/sub2api) check three factors AND: paired identity
+(User-Agent first segment == originator), a parseable Codex version in
+the allowed range, and an engine fingerprint (at least one `x-codex-*`
+header). The original 3-header preset satisfied only the first two, so
+requests still got the same folded 403 even after the live version
+rewrite (e5261eda).
+
+The fingerprint is now completed at send time, not in storage:
+
+- New `open-sse/utils/codexEngineFingerprint.js`:
+  `withCodexEngineFingerprint(customHeaders, { connectionId })` strips
+  owned identity/engine keys from stored headers, keeps other string
+  headers, keeps a stored `codex_cli_rs/X.Y.Z` identity (its version is
+  still rewritten to the live npm version by `proxyAwareFetch`), and
+  falls back to the live/floor version when missing. Per request it
+  generates session-id / session_id / conversation_id, thread-id,
+  x-client-request-id, x-codex-window-id (`<threadId>:0`) and the
+  x-codex-turn-metadata JSON. The installation id is preserved if
+  stored; otherwise it is a deterministic UUIDv4 per `connectionId`
+  (stable across requests, distinct across connections).
+- `DefaultExecutor.buildHeaders` and the validate `/models` + `/responses`
+  probes call the helper; validate also applies `applyCodexCliVersion`
+  so Check matches the request-time version rewrite.
+- No DB migration: existing nodes that stored only the 3 identity
+  headers get the complete fingerprint on the next request.

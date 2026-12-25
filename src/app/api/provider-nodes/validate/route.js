@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { assertPublicUrl } from "@/shared/utils/ssrfGuard.js";
 import { isLocalRequest } from "@/dashboardGuard";
 import { normalizeCustomHeaders, normalizeUrlSuffix } from "@/lib/providerNormalization";
+import { withCodexEngineFingerprint } from "open-sse/utils/codexEngineFingerprint.js";
+import { applyCodexCliVersion } from "open-sse/utils/codexCliVersion.js";
 
 // Fetch with timeout wrapper
 const fetchWithTimeout = (url, options, timeout = 10000) => {
@@ -184,15 +186,20 @@ export async function POST(request) {
     }
 
     // OpenAI Compatible Validation (Default)
-    // A Codex-fingerprinted node probes with the same 3 headers the executor
-    // sends; auth and content negotiation stay executor-owned, so a stored
-    // Authorization never overrides the real key.
+    // A Codex-fingerprinted node probes with the same fingerprint the executor
+    // sends on the wire; auth and content negotiation stay executor-owned, so a
+    // stored Authorization never overrides the real key. The version rewrite
+    // mirrors what proxyAwareFetch applies to real requests.
     const RESERVED_CODEX_HEADERS = new Set(["authorization", "content-type", "accept"]);
     const codexHeaders =
       codexFingerprint === true
-        ? Object.fromEntries(
-            Object.entries(normalizeCustomHeaders(customHeaders)).filter(
-              ([name]) => !RESERVED_CODEX_HEADERS.has(String(name).toLowerCase()),
+        ? applyCodexCliVersion(
+            withCodexEngineFingerprint(
+              Object.fromEntries(
+                Object.entries(normalizeCustomHeaders(customHeaders)).filter(
+                  ([name]) => !RESERVED_CODEX_HEADERS.has(String(name).toLowerCase()),
+                ),
+              ),
             ),
           )
         : {};

@@ -9,6 +9,7 @@
 ## Fixes
 - **Dashboard models**: share catalog and availability rules across provider details, the combo model picker, and CLI bulk selection. An unrestricted active connection prevents another connection's allowlist from hiding models.
 - **Codex**: resolve the Codex CLI version from npm (`@openai/codex`) and rewrite outbound `codex_cli_rs/x.y.z` headers at request time, so gateways that only accept the newest client no longer reject nodes whose stored fingerprint went stale; pin with `CODEX_CLI_VERSION`
+- **Codex**: complete the "Send as Codex" fingerprint with the engine headers gateways restricted to official Codex clients require (`x-codex-window-id`, `x-codex-installation-id`, session/thread ids and turn metadata), so existing nodes that stored only originator, User-Agent and version pass again without re-saving; the Check probe sends the same headers and live version
 
 # v0.6.5 (2026-12-22)
 

@@ -7,6 +7,7 @@ import { OAUTH_ENDPOINTS, buildKimiHeaders, NOUS_ATTRIBUTION } from "../config/a
 import { buildClineHeaders } from "../shared/clineAuth.js";
 import { buildKiroIdentityHeaders } from "../shared/kiroIdentity.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { withCodexEngineFingerprint } from "../utils/codexEngineFingerprint.js";
 import { injectReasoningContent } from "../utils/reasoningContentInjector.js";
 import { stripUnsupportedParams } from "../translator/concerns/paramSupport.js";
 import { extractClaudeSessionIdFromUserId, finalizeClaudeRequest, applyClaudeRequestHeaders, isOfficialAnthropicBase, needsClaudeIdentity, ensureClaudeAccountIdentity } from "../utils/claudeCloaking.js";
@@ -389,13 +390,17 @@ export class DefaultExecutor extends BaseExecutor {
       // Custom headers win over everything computed above, except auth and
       // content negotiation, which the executor always owns. originator,
       // User-Agent and version are the fingerprint itself, not reserved.
+      // Gateways that only accept official Codex clients also require an
+      // engine fingerprint (x-codex-*); complete the stored preset here so
+      // existing nodes that stored only the 3 identity headers pass the gate.
       const reserved = new Set(["authorization", "content-type", "accept"]);
-      const customHeaders = codexFingerprint.customHeaders;
-      if (customHeaders && typeof customHeaders === "object") {
-        for (const [name, value] of Object.entries(customHeaders)) {
-          if (typeof name !== "string" || typeof value !== "string" || reserved.has(name.toLowerCase())) continue;
-          headers[name] = value;
-        }
+      const customHeaders = withCodexEngineFingerprint(
+        codexFingerprint.customHeaders,
+        { connectionId: credentials?.connectionId },
+      );
+      for (const [name, value] of Object.entries(customHeaders)) {
+        if (reserved.has(name.toLowerCase())) continue;
+        headers[name] = value;
       }
     }
 

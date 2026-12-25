@@ -20,6 +20,7 @@ describe("Provider Validation API", () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
+    vi.unstubAllEnvs();
   });
 
   describe("OpenAI Compatible", () => {
@@ -84,6 +85,7 @@ describe("Provider Validation API", () => {
 
     it("sends the Codex headers on the /models probe when codexFingerprint is on", async () => {
       vi.resetModules();
+      vi.stubEnv("CODEX_CLI_VERSION", "0.167.1");
       vi.doMock("next/server", () => ({
         NextResponse: {
           json(body, init = {}) {
@@ -133,6 +135,7 @@ describe("Provider Validation API", () => {
 
     it("falls back to /responses with a ping input when codexFingerprint is on and /models fails", async () => {
       vi.resetModules();
+      vi.stubEnv("CODEX_CLI_VERSION", "0.167.1");
       vi.doMock("next/server", () => ({
         NextResponse: {
           json(body, init = {}) {
@@ -188,6 +191,7 @@ describe("Provider Validation API", () => {
 
     it("does not try /responses without a modelId when the Codex /models probe fails", async () => {
       vi.resetModules();
+      vi.stubEnv("CODEX_CLI_VERSION", "0.167.1");
       vi.doMock("next/server", () => ({
         NextResponse: {
           json(body, init = {}) {

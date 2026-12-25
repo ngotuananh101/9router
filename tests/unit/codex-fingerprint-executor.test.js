@@ -68,7 +68,7 @@ describe("DefaultExecutor with Codex fingerprint on openai-compatible nodes", ()
     expect(headers.originator).toBe("codex_cli_rs");
   });
 
-  it("skips non-string custom header values instead of breaking the request", () => {
+  it("ignores non-string stored custom header values instead of breaking the request", () => {
     const executor = new DefaultExecutor("openai-compatible-responses-abc123");
     const headers = executor.buildHeaders(
       codexCredentials({
@@ -83,7 +83,11 @@ describe("DefaultExecutor with Codex fingerprint on openai-compatible nodes", ()
     );
 
     expect(headers.originator).toBe("codex_cli_rs");
-    expect(headers.version).toBeUndefined();
+    // The complete fingerprint is synthesized from the fallback version, never
+    // the corrupt stored number.
+    expect(headers.version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(headers["User-Agent"]).toBe(`codex_cli_rs/${headers.version}`);
+    expect(headers["x-codex-window-id"]).toBeTruthy();
   });
 
   it("merges the headers for chat apiType too when the flag is on", () => {
