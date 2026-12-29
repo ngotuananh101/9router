@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const db = vi.hoisted(() => ({ connection: null }));
+const db = vi.hoisted(() => ({ connection: null, catalogs: new Map() }));
 vi.mock("@/lib/localDb", () => ({
   getProviderConnections: async () => [db.connection],
   getCombos: async () => [],
@@ -8,6 +8,11 @@ vi.mock("@/lib/localDb", () => ({
   getModelAliases: async () => ({}),
 }));
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
+vi.mock("@/lib/db/repos/connectionsRepo.js", () => ({
+  getProviderConnections: async () => [db.connection],
+  readProviderCatalogs: async () => db.catalogs,
+  saveProviderCatalog: async (conn, entry) => db.catalogs.set(conn.provider, entry),
+}));
 vi.mock("@/models", () => ({ getProviderConnectionById: async () => db.connection }));
 
 import { resolveMiniMaxModels } from "../../open-sse/services/minimaxModels.js";
@@ -19,6 +24,7 @@ const ANTHROPIC = "https://api.minimax.io/anthropic/v1/models";
 const connection = (id) => ({ id, provider: "minimax", apiKey: `fixture-${id}`, isActive: true });
 
 afterEach(() => {
+  db.catalogs.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -66,12 +72,12 @@ describe("MiniMax live discovery", () => {
   it("publishes live IDs in both route lists and honors the explicit gateway model selection", async () => {
     db.connection = connection("routes");
     vi.stubGlobal("fetch", async () => Response.json({ data: [{ id: "MiniMax-Newly-Listed" }] }));
-    const gateway = await buildModelsList(["llm"]);
-    expect(gateway.some(({ id }) => id === "minimax/MiniMax-Newly-Listed")).toBe(true);
     const req = new Request("http://localhost/api/providers/routes/models");
     const reply = await getDashboardModels(req, { params: Promise.resolve({ id: "routes" }) });
     expect(reply.status).toBe(200);
     expect((await reply.json()).models.some(({ id }) => id === "MiniMax-Newly-Listed")).toBe(true);
+    const gateway = await buildModelsList(["llm"]);
+    expect(gateway.some(({ id }) => id === "minimax/MiniMax-Newly-Listed")).toBe(true);
     db.connection.providerSpecificData = { enabledModels: ["MiniMax-M4"] };
     const restricted = await buildModelsList(["llm"]);
     expect(restricted.some(({ id }) => id === "minimax/MiniMax-Newly-Listed")).toBe(false);

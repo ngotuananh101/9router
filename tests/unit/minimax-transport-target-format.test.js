@@ -166,7 +166,8 @@ describe("MiniMax-M3 multi-transport routing", () => {
     const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
     await handleChatCore(makeOptions(body));
 
-    expect(translateRequestMock).toHaveBeenCalledWith(
+    expect(translateRequestMock).toHaveBeenCalledOnce();
+    expect(translateRequestMock.mock.calls[0].slice(0, 11)).toEqual([
       "openai",
       "openai",
       "MiniMax-M3",
@@ -178,7 +179,7 @@ describe("MiniMax-M3 multi-transport routing", () => {
       expect.anything(),
       "test-connection",
       null,
-    );
+    ]);
     expect(executeMock).toHaveBeenCalledTimes(1);
     const requestBody = executeMock.mock.calls[0][0].body;
     expect(requestBody.messages[0].content).toContainEqual(imageBlock);

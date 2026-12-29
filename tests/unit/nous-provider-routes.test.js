@@ -25,6 +25,11 @@ vi.mock("next/server", () => ({
   },
 }));
 
+vi.mock("@/lib/db/repos/connectionsRepo.js", () => ({
+  getProviderConnections: async () => [await mocks.getProviderConnectionByIdFromModels()],
+  readProviderCatalogs: async () => new Map(),
+  saveProviderCatalog: async () => true,
+}));
 vi.mock("@/models", () => ({
   getProviderNodeById: vi.fn(),
   getProviderConnectionById: mocks.getProviderConnectionByIdFromModels,

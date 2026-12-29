@@ -9,6 +9,8 @@
     "test:watch": "vitest --reporter=verbose"
   },
   "devDependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "lowdb": "^7.0.1",
     "vitest": "^4.1.12"
   },
   "engines": {

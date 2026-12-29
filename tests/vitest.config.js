@@ -1,12 +1,23 @@
 import { defineConfig } from "vitest/config";
-import { resolve } from "path";
+import { createRequire } from "node:module";
+import { delimiter, dirname, resolve } from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
+// Keep the system binary first. Unsupported installer platforms can use PATH.
+let testPath = process.env.PATH;
+try {
+  const ffmpeg = createRequire(import.meta.url)("@ffmpeg-installer/ffmpeg");
+  testPath = [testPath, dirname(ffmpeg.path)].filter(Boolean).join(delimiter);
+} catch {
+  // The audio tests will report a missing binary if none is installed.
+}
+
 export default defineConfig({
   test: {
     environment: "node",
+    env: { PATH: testPath },
     globals: true,
     include: ["**/*.test.js"],
     // Don't scan into git worktrees nested under .claude/ — they carry their

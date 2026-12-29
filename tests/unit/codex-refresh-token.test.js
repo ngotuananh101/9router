@@ -9,6 +9,9 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+// The transport installs a global fetch on import. Keep the test double in place.
+vi.mock("open-sse/utils/proxyFetch.js", () => ({ proxyAwareFetch: (...args) => fetch(...args) }));
+
 const originalFetch = global.fetch;
 
 describe("Codex Refresh Token", () => {

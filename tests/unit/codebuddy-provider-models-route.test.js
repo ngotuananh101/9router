@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({ connection: null }));
@@ -9,15 +8,20 @@ vi.mock("@/lib/localDb", () => ({
   getModelAliases: async () => ({}),
 }));
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
+vi.mock("@/lib/db/repos/connectionsRepo.js", () => ({
+  getProviderConnections: async () => [db.connection],
+  readProviderCatalogs: async () => new Map(),
+  saveProviderCatalog: async () => true,
+}));
 vi.mock("@/models", () => ({
   getProviderConnectionById: async (id) => (id === db.connection?.id ? db.connection : null),
 }));
 
-const { GET } = await import("../../src/app/api/providers/[id]/models/route.js");
+const { POST } = await import("../../src/app/api/providers/[id]/models/route.js");
 const { clearCodeBuddyModelCache } = await import("../../open-sse/services/codebuddyModels.js");
 const { setProviderCapsSource } = await import("../../open-sse/providers/capabilities.js");
 const { setProviderThinkingLevelsSource } = await import("../../open-sse/providers/thinkingLevels.js");
-const { LIVE_CATALOG_PROVIDERS } = await import("../../src/shared/utils/selectableModels.js");
+const { supportsLiveCatalog } = await import("../../src/shared/utils/selectableModels.js");
 
 const liveModels = [{
   id: "minimax-m4",
@@ -56,7 +60,7 @@ afterEach(() => {
 
 describe("CodeBuddy dashboard live catalog", () => {
   it("serves the live catalog through the provider-models route with caps and levels", async () => {
-    const res = await GET(new Request("http://localhost/api/providers/cb-conn-1/models"), {
+    const res = await POST(new Request("http://localhost/api/providers/cb-conn-1/models", { method: "POST" }), {
       params: Promise.resolve({ id: "cb-conn-1" }),
     });
     expect(res.status).toBe(200);
@@ -74,7 +78,7 @@ describe("CodeBuddy dashboard live catalog", () => {
 
   it("returns an empty list with a warning on upstream failure so callers keep static rows", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("boom", { status: 503 })));
-    const res = await GET(new Request("http://localhost/api/providers/cb-conn-1/models"), {
+    const res = await POST(new Request("http://localhost/api/providers/cb-conn-1/models", { method: "POST" }), {
       params: Promise.resolve({ id: "cb-conn-1" }),
     });
     expect(res.status).toBe(200);
@@ -83,13 +87,8 @@ describe("CodeBuddy dashboard live catalog", () => {
     expect(data.warning).toMatch(/CodeBuddy returned no models/i);
   });
 
-  it("registers both CodeBuddy providers in the shared and provider-page live catalog lists", () => {
-    expect(LIVE_CATALOG_PROVIDERS).toEqual(expect.arrayContaining(["codebuddy-cn", "codebuddy-intl"]));
-    const pageSource = fs.readFileSync(
-      new URL("../../src/app/(dashboard)/dashboard/providers/[id]/page.js", import.meta.url),
-      "utf-8"
-    );
-    expect(pageSource).toContain('"codebuddy-cn"');
-    expect(pageSource).toContain('"codebuddy-intl"');
+  it.each(["codebuddy-cn", "codebuddy-intl"])("supports active %s accounts in the dashboard", (provider) => {
+    expect(supportsLiveCatalog({ provider, isActive: true })).toBe(true);
+    expect(supportsLiveCatalog({ provider, isActive: false })).toBe(false);
   });
 });

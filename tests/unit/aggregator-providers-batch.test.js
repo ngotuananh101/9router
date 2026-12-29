@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { describe, expect, it, vi, afterEach } from "vitest";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -94,28 +94,18 @@ describe("provider icons", () => {
   });
 });
 
-describe("authenticated model discovery", () => {
-  const ROUTE = join(
-    dirname(fileURLToPath(import.meta.url)), "..", "..",
-    "src", "app", "api", "providers", "[id]", "models", "route.js"
-  );
-  const source = readFileSync(ROUTE, "utf8");
+describe.each(BATCH)("authenticated model discovery for $id", (provider) => {
+  afterEach(() => vi.unstubAllGlobals());
 
-  it("registers every batch provider in the /models resolver", () => {
-    // Without an entry here the route answers
-    // 400 "Provider X does not support models listing" and live discovery
-    // silently fails once a key is saved.
-    for (const p of BATCH.map((x) => x.id)) {
-      expect(source).toContain(`${p}: createOpenAIModelsConfig(`);
-    }
-  });
-
-  it("points each entry at that provider's own /models URL", () => {
-    for (const p of BATCH) {
-      const line = source.split("\n").find((l) => l.trim().startsWith(`${p.id}: createOpenAIModelsConfig(`));
-      expect(line, `no models entry for ${p.id}`).toBeTruthy();
-      expect(line).toContain(p.modelsUrl);
-    }
+  it("requests the provider's own model list and returns the discovered ID", async () => {
+    const { discoverConnectionModels } = await import("@/lib/modelCatalog/discovery.js");
+    const fetchMock = vi.fn(async () => Response.json({ data: [{ id: "fixture-model" }] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await discoverConnectionModels({ provider: provider.id, apiKey: "fixture-key" });
+    expect(fetchMock).toHaveBeenCalledWith(provider.modelsUrl, expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: "Bearer fixture-key" }),
+    }));
+    expect(result.models).toContainEqual(expect.objectContaining({ id: "fixture-model" }));
   });
 });
 

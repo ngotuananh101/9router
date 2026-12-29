@@ -8,13 +8,12 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 
 // Transport stub BELOW resolveZedModels: proxyAwareFetch captures the native
 // fetch at import time, so stubbing globalThis.fetch cannot intercept it.
-// Mock the module instead; untouched hosts pass through to native fetch.
+// Fail closed for unexpected URLs.
 const stub = vi.hoisted(() => {
-  const nativeFetch = globalThis.fetch.bind(globalThis);
-  return { mode: "ok", calls: [], nativeFetch };
+  return { mode: "ok", calls: [] };
 });
 vi.mock("open-sse/utils/proxyFetch.js", () => ({
-  proxyAwareFetch: async (url, options) => {
+  proxyAwareFetch: async (url) => {
     const u = String(url);
     stub.calls.push(u);
     if (u.includes("cloud.zed.dev/client/users/me")) {
@@ -28,9 +27,9 @@ vi.mock("open-sse/utils/proxyFetch.js", () => ({
       if (stub.mode === "empty") return Response.json({ models: [] });
       return Response.json(stub.catalog);
     }
-    return stub.nativeFetch(url, options);
+    throw new Error("Unexpected upstream request");
   },
-  default: async (url, options) => stub.nativeFetch(url, options),
+  default: vi.fn(),
 }));
 
 stub.catalog = {
@@ -69,26 +68,28 @@ beforeEach(() => {
   stub.mode = "ok";
   stub.calls.length = 0;
 });
-afterEach(() => {
-  vi.restoreAllMocks();
+// Import the route only after pointing the database at an isolated fixture.
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-zed-live-"));
+let GET, POST, createProviderConnection, deleteProviderConnectionsByProvider;
+beforeAll(async () => {
+  vi.stubEnv("DATA_DIR", tempDir);
+  vi.stubGlobal("_dbAdapter", undefined);
+  vi.stubGlobal("__routerCatalogPool", undefined);
+  vi.resetModules();
+  ({ GET, POST } = await import("@/app/api/providers/[id]/models/route.js"));
+  ({ createProviderConnection, deleteProviderConnectionsByProvider } = await import("@/lib/db/repos/connectionsRepo.js"));
 });
 
-// Imports must be dynamic so DATA_DIR is set before the DB layer loads.
-const originalDataDir = process.env.DATA_DIR;
-let GET;
-let createProviderConnection;
-
-beforeAll(async () => {
-  process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "9router-zed-live-"));
-  vi.resetModules();
-  ({ GET } = await import("@/app/api/providers/[id]/models/route.js"));
-  ({ createProviderConnection } = await import("@/models/index.js"));
+afterEach(async () => {
+  await deleteProviderConnectionsByProvider("zed");
+  globalThis.__routerCatalogPool.retryAfter.clear();
 });
 
 afterAll(() => {
-  fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true });
-  if (originalDataDir === undefined) delete process.env.DATA_DIR;
-  else process.env.DATA_DIR = originalDataDir;
+  globalThis._dbAdapter?.instance?.close?.();
+  fs.rmSync(tempDir, { recursive: true, force: true });
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 async function seedZed(n) {
@@ -102,9 +103,9 @@ async function seedZed(n) {
   });
 }
 
-async function getModels(connectionId) {
-  const req = new Request(`http://localhost/api/providers/${connectionId}/models`);
-  return GET(req, { params: Promise.resolve({ id: connectionId }) });
+async function getModels(connectionId, refresh = false) {
+  const req = new Request(`http://localhost/api/providers/${connectionId}/models`, { method: refresh ? "POST" : "GET" });
+  return (refresh ? POST : GET)(req, { params: Promise.resolve({ id: connectionId }) });
 }
 
 describe("criterion 1+2 — active connection + live catalog → models with metadata", () => {
@@ -139,7 +140,7 @@ describe("criterion 4b — empty catalog → explicit warning", () => {
   it("returns warning instead of silent zero", async () => {
     stub.mode = "empty";
     const conn = await seedZed("m3");
-    const res = await getModels(conn.id);
+    const res = await getModels(conn.id, true);
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.models).toEqual([]);
@@ -151,7 +152,7 @@ describe("criterion 5 — resolver failure → useful warning, no crash", () => 
   it("returns 200 with warning text", async () => {
     stub.mode = "error";
     const conn = await seedZed("m4");
-    const res = await getModels(conn.id);
+    const res = await getModels(conn.id, true);
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.models).toEqual([]);
