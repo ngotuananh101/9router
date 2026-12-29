@@ -1,5 +1,10 @@
 import { DEFAULT_MAX_TOKENS, DEFAULT_MIN_TOKENS } from "../../config/runtimeConfig.js";
 
+// Preserve explicit output limits for transports without Claude's budget rules.
+export function requestedMaxTokens(body) {
+  return [body.max_completion_tokens, body.max_tokens].find(n => Number.isSafeInteger(n) && n > 0);
+}
+
 /**
  * Adjust max_tokens based on request context
  * @param {object} body - Request body

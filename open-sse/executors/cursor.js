@@ -1,5 +1,6 @@
 import { BaseExecutor } from "./base.js";
 import { PROVIDERS, PROVIDER_OAUTH } from "../config/providers.js";
+import { MAX_IMAGE_BYTES } from "../config/mediaConfig.js";
 import { HTTP_STATUS } from "../config/runtimeConfig.js";
 import {
   generateCursorBody,
@@ -89,7 +90,7 @@ function isTextPart(part) {
 export function isAgentCapableRequest(body) {
   // ChatService rejects auto/composer and most thinking variants. AgentService
   // can answer text turns (including declared tool schemas) and tool-call
-  // history. Image parts still need the legacy protobuf path.
+  // history. The translator puts inline images in the user message’s images array.
   if (!Array.isArray(body?.messages) || body.messages.length === 0) return false;
   return body.messages.every((message) => {
     if (Array.isArray(message?.content)) return message.content.every(isTextPart);
@@ -119,7 +120,27 @@ function encodeHistoryMessage(message) {
   return agentMessage(1, agentMessage(1, agentMessage(1, text)));
 }
 
-export function buildAgentRunFrame(messages, model, tools = [], reasoningEffort = null) {
+// UserMessage.selected_context contains repeated SelectedImage entries. Field
+// 8 carries inline bytes, while field 1 of SelectedImage is a remote blob ID.
+function encodeSelectedContext(images) {
+  if (!Array.isArray(images)) return new Uint8Array();
+  const entries = [];
+  for (const image of images) {
+    const { mimeType, base64 } = image ?? {};
+    if (typeof mimeType !== "string" || !mimeType.startsWith("image/") || typeof base64 !== "string") continue;
+    if (Buffer.byteLength(base64, "base64") > MAX_IMAGE_BYTES) continue;
+    const bytes = Buffer.from(base64, "base64");
+    if (!bytes.length) continue;
+    entries.push(agentMessage(1, concatBuffers(
+      agentString(2, crypto.randomUUID()),
+      agentString(7, mimeType),
+      agentMessage(8, bytes),
+    )));
+  }
+  return concatBuffers(...entries);
+}
+
+export function buildAgentRunFrame(messages, model, tools = [], reasoningEffort = null, maxTokens = null) {
   // custom_system_prompt (RunRequest field 8) makes AgentService return an
   // empty turn. Fold system text into the current user message instead.
   const system = messages
@@ -143,7 +164,7 @@ export function buildAgentRunFrame(messages, model, tools = [], reasoningEffort 
   const userMessage = concatBuffers(
     agentString(1, userText),
     agentString(2, crypto.randomUUID()),
-    agentMessage(3, new Uint8Array()),
+    agentMessage(3, encodeSelectedContext(current?.images)),
     encodeField(4, PROTOBUF_VARINT, 1),
   );
   const conversationHistory = history.length
@@ -156,15 +177,15 @@ export function buildAgentRunFrame(messages, model, tools = [], reasoningEffort 
   const conversationAction = agentMessage(1, userAction);
   const effort = String(reasoningEffort || "").toLowerCase();
   const effortValue = effort === "ultra" ? "max" : effort === "minimal" ? "low" : effort;
-  const parameter = effortValue && effortValue !== "none"
-    ? agentMessage(3, concatBuffers(
-      agentString(1, /gpt-/i.test(model) ? "reasoning" : "effort"),
-      agentString(2, effortValue),
-    ))
-    : null;
+  const parameter = (name, value) => agentMessage(3, concatBuffers(agentString(1, name), agentString(2, value)));
+  const parameters = [];
+  if (effortValue && effortValue !== "none") {
+    parameters.push(parameter(/gpt-/i.test(model) ? "reasoning" : "effort", effortValue));
+  }
+  if (Number.isSafeInteger(maxTokens) && maxTokens > 0) parameters.push(parameter("max_tokens", String(maxTokens)));
   const requestedModel = concatBuffers(
     agentString(1, model), agentBool(7, true),
-    ...(parameter ? [parameter] : []),
+    ...parameters,
   );
   // ModelDetails (field 3): thinking variants (Composer, Grok, *-thinking)
   // return an empty turn when only RequestedModel (field 9) is set.
@@ -786,7 +807,7 @@ export class CursorExecutor extends BaseExecutor {
 
     const openAgentSession = async (frameMessages) => {
       const session = await this.openAgentHttp2Stream(url, headers, requestController.signal, tunneledProxyUrl);
-      session.write(buildAgentRunFrame(frameMessages, runModel, tools, body.reasoning_effort || body.reasoning?.effort));
+      session.write(buildAgentRunFrame(frameMessages, runModel, tools, body.reasoning_effort || body.reasoning?.effort, body.max_tokens));
       return session;
     };
 

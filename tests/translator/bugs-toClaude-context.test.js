@@ -10,19 +10,21 @@ const T = (body) =>
   translateRequest(FORMATS.OPENAI, FORMATS.CLAUDE, "m", body, true, null, "anthropic-compatible-x");
 
 describe("OpenAI → Claude context mapping", () => {
-  // openai-to-claude.js:124-134 — always injects CLAUDE_SYSTEM_PROMPT ("You are Claude Code")
-  // KNOWN BUG: pollutes requests for non-official Claude-compatible providers
-  it.fails("does not inject Claude Code system prompt for compatible providers", () => {
+  it("does not inject Claude Code system prompt for compatible providers", () => {
     const out = T({ messages: [{ role: "user", content: "hi" }] });
-    expect(JSON.stringify(out.system), "Claude Code prompt injected").not.toContain("Claude Code");
+    expect(out.system).toBeUndefined();
+    const custom = T({ messages: [{ role: "system", content: "Keep this rule" }, { role: "user", content: "hi" }] });
+    expect(custom.system.map(s => s.text)).toEqual(["Keep this rule"]);
   });
 
-  // KNOWN BUG: assistant.reasoning_content is dropped on the openai→claude leg. c4f80d30
-  // flipped this to a plain `it`, but its change only handles DeepSeek thinking blocks;
-  // the mapping was never implemented (the test fails at c4f80d30 itself). An unsigned
-  // thinking block is only valid for compatible providers (Anthropic requires a
-  // signature), so a fix has to be provider-aware.
-  it.fails("assistant reasoning_content becomes a thinking block", () => {
+  it("respects the compatible endpoint on the Responses → OpenAI → Claude route", () => {
+    const out = translateRequest(FORMATS.OPENAI_RESPONSES, FORMATS.CLAUDE, "m", {
+      instructions: "Keep this rule", input: "hi",
+    }, true, null, "anthropic-compatible-x");
+    expect(out.system.map(s => s.text)).toEqual(["Keep this rule"]);
+  });
+
+  it("assistant reasoning_content becomes a thinking block", () => {
     const out = T({
       messages: [
         { role: "user", content: "q" },
@@ -38,27 +40,46 @@ describe("OpenAI → Claude context mapping", () => {
     }));
   });
 
-  // openai-to-claude.js:298 — tool_choice "none" mapped to {type:"auto"} (loses "do not call" intent)
-  // KNOWN BUG
-  it.fails("tool_choice=none is not turned into auto", () => {
+  it("tool_choice=none is not turned into auto", () => {
     const out = T({
       messages: [{ role: "user", content: "hi" }],
       tools: [{ type: "function", function: { name: "f", parameters: { type: "object", properties: {} } } }],
       tool_choice: "none",
     });
-    expect(out.tool_choice?.type, "none became auto → model may call tools").not.toBe("auto");
+    expect(out.tool_choice).toEqual({ type: "none" });
   });
 
-  // getContentBlocksFromMessage — no input_audio branch → audio dropped
-  // KNOWN BUG
-  it.fails("input_audio content is preserved", () => {
+  it("does not send unsigned reasoning to native Claude", () => {
+    const out = translateRequest(FORMATS.OPENAI, FORMATS.CLAUDE, "claude-sonnet-4-6", {
+      messages: [
+        { role: "user", content: "q" },
+        { role: "assistant", content: "a", reasoning_content: "unsigned history" },
+        { role: "user", content: "next" },
+      ],
+    }, true, null, "claude");
+    expect(JSON.stringify(out.messages)).not.toContain("unsigned history");
+  });
+
+  it("input_audio content is preserved for compatible endpoints", () => {
     const out = T({
       messages: [{ role: "user", content: [
         { type: "text", text: "transcribe" },
         { type: "input_audio", input_audio: { data: "AUDIO_B64", format: "wav" } },
       ] }],
     });
-    expect(JSON.stringify(out), "audio dropped").toContain("AUDIO_B64");
+    expect(out.messages[0].content[1]).toMatchObject({
+      type: "input_audio", input_audio: { data: "AUDIO_B64", format: "wav" },
+    });
+  });
+
+  it("retains audio-only turns on compatible endpoints and excludes audio on native Claude", () => {
+    const audio = { type: "input_audio", input_audio: { data: "QUJD", format: "wav" } };
+    const out = T({ messages: [{ role: "user", content: [audio] }] });
+    expect(out.messages[0].content).toMatchObject([audio]);
+    const native = translateRequest(FORMATS.OPENAI, FORMATS.CLAUDE, "claude-sonnet-4-6", {
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }, audio] }],
+    }, true, null, "claude");
+    expect(native.messages[0].content).toMatchObject([{ type: "text", text: "hi" }]);
   });
 
   // openai-to-claude.js:235-251 — remote http image_url is kept (regression guard)

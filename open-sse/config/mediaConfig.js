@@ -1,5 +1,8 @@
 // Central config for remote-media fetching security limits.
 
+// Avoid copying a possibly signed URL into a text prompt on download failure.
+export const IMAGE_UNAVAILABLE = "[image unavailable]";
+
 // Max bytes accepted from a remote image fetch (reject larger to prevent memory DoS).
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB
 

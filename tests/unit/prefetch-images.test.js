@@ -16,6 +16,24 @@ beforeEach(() => { fetchImageAsBase64.mockClear(); });
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe("prefetchRemoteImages", () => {
+  it.each([FORMATS.KIRO, FORMATS.CURSOR])("converts Responses image URLs for %s", async target => {
+    const body = { input: [{ role: "user", content: [
+      { type: "input_image", image_url: "https://example.com/p.png" },
+      { type: "input_image", file_id: "file-123" },
+    ] }] };
+    expect(await prefetchRemoteImages(body, FORMATS.OPENAI_RESPONSES, target)).toBe(1);
+    expect(body.input[0].content[0].image_url).toBe("data:image/png;base64,QUJD");
+    expect(body.input[0].content[1]).toEqual({ type: "input_image", file_id: "file-123" });
+  });
+
+  it("only downloads images for the current Cursor turn", async () => {
+    const user = name => ({ role: "user", content: [{ type: "image_url", image_url: `https://example.com/${name}.png` }] });
+    const body = { messages: [user("old"), { role: "assistant", content: "ok" }, user("new")] };
+    expect(await prefetchRemoteImages(body, FORMATS.OPENAI, FORMATS.CURSOR)).toBe(1);
+    expect(fetchImageAsBase64).toHaveBeenCalledWith("https://example.com/new.png", {});
+    expect(body.messages[0].content[0].image_url).toBe("https://example.com/old.png");
+  });
+
   it("no-op for targets that accept remote URLs (openai)", async () => {
     const body = { messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "https://x/a.png" } }] }] };
     const n = await prefetchRemoteImages(body, FORMATS.OPENAI, FORMATS.OPENAI);

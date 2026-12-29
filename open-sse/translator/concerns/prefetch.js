@@ -1,6 +1,7 @@
 // Pre-fetch remote image URLs into base64 BEFORE translation, for target
 // formats whose upstream providers cannot fetch remote URLs themselves
 // (they require inline base64). Runs on the source-format body.
+import { CLAUDE_BLOCK, OPENAI_BLOCK, RESPONSES_ITEM, ROLE } from "../schema/index.js";
 import { FORMATS } from "../formats.js";
 import { fetchImageAsBase64, parseDataUri } from "./image.js";
 
@@ -8,7 +9,7 @@ import { fetchImageAsBase64, parseDataUri } from "./image.js";
 const TARGETS_NEED_BASE64 = new Set([
   FORMATS.GEMINI, FORMATS.GEMINI_CLI, FORMATS.VERTEX,
   FORMATS.ANTIGRAVITY, FORMATS.OLLAMA, FORMATS.KIRO,
-  FORMATS.COMMANDCODE,
+  FORMATS.COMMANDCODE, FORMATS.CURSOR,
 ]);
 
 function isRemoteUrl(url) {
@@ -16,13 +17,20 @@ function isRemoteUrl(url) {
 }
 
 // Collect {get,set} accessors for every remote image URL in a source body.
-function collectImageRefs(body, sourceFormat) {
+function collectImageRefs(body, sourceFormat, targetFormat) {
   const refs = [];
+  // Cursor encodes images only in the current UserMessage, never in history.
+  const imageTurns = (messages) => {
+    if (!Array.isArray(messages)) return [];
+    if (targetFormat !== FORMATS.CURSOR) return messages;
+    const current = messages.findLast(msg => msg?.role === ROLE.USER);
+    return current ? [current] : [];
+  };
   const pushOpenAI = (messages) => {
-    for (const msg of messages || []) {
-      if (!Array.isArray(msg.content)) continue;
+    for (const msg of imageTurns(messages)) {
+      if (!Array.isArray(msg?.content)) continue;
       for (const block of msg.content) {
-        if (block?.type === "image_url") {
+        if (block?.type === OPENAI_BLOCK.IMAGE_URL || block?.type === RESPONSES_ITEM.INPUT_IMAGE) {
           const url = typeof block.image_url === "string" ? block.image_url : block.image_url?.url;
           if (isRemoteUrl(url)) refs.push({ get: () => url, set: (v) => {
             if (typeof block.image_url === "string") block.image_url = v; else block.image_url.url = v;
@@ -32,8 +40,8 @@ function collectImageRefs(body, sourceFormat) {
     }
   };
   const pushGemini = (contents) => {
-    for (const c of contents || []) {
-      for (const p of c.parts || []) {
+    for (const c of imageTurns(contents)) {
+      for (const p of c?.parts || []) {
         const uri = p?.fileData?.fileUri;
         if (isRemoteUrl(uri)) refs.push({ get: () => uri, part: p });
       }
@@ -48,11 +56,16 @@ function collectImageRefs(body, sourceFormat) {
     case FORMATS.COMMANDCODE:
       pushOpenAI(body.messages);
       break;
+    case FORMATS.OPENAI_RESPONSES:
+    case FORMATS.OPENAI_RESPONSE:
+    case FORMATS.CODEX:
+      pushOpenAI(body.input);
+      break;
     case FORMATS.CLAUDE:
-      for (const msg of body.messages || []) {
-        if (!Array.isArray(msg.content)) continue;
+      for (const msg of imageTurns(body.messages)) {
+        if (!Array.isArray(msg?.content)) continue;
         for (const block of msg.content) {
-          if (block?.type === "image" && block.source?.type === "url" && isRemoteUrl(block.source.url)) {
+          if (block?.type === CLAUDE_BLOCK.IMAGE && block.source?.type === "url" && isRemoteUrl(block.source.url)) {
             refs.push({ get: () => block.source.url, claudeBlock: block });
           }
         }
@@ -79,7 +92,7 @@ function collectImageRefs(body, sourceFormat) {
  */
 export async function prefetchRemoteImages(body, sourceFormat, targetFormat, options = {}) {
   if (!body || !TARGETS_NEED_BASE64.has(targetFormat)) return 0;
-  const refs = collectImageRefs(body, sourceFormat);
+  const refs = collectImageRefs(body, sourceFormat, targetFormat);
   if (!refs.length) return 0;
 
   let converted = 0;

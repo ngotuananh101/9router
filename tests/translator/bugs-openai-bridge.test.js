@@ -9,17 +9,14 @@ const T = (src, tgt, body, provider = null) =>
   translateRequest(src, tgt, "m", body, true, null, provider);
 
 describe("bug: Claude → OpenAI bridge data loss", () => {
-  // claude-to-openai.js:133-141 — image source.type==="url" only handles base64
-  // KNOWN BUG: it.fails passes while app drops the url; flips to failing once fixed.
-  it.fails("image with source.type=url is preserved (NOT dropped)", () => {
+  it("image with source.type=url is preserved (NOT dropped)", () => {
     const out = T(FORMATS.CLAUDE, FORMATS.OPENAI, {
       messages: [{ role: "user", content: [
         { type: "text", text: "look" },
         { type: "image", source: { type: "url", url: "https://x.com/a.png" } },
       ] }],
     });
-    const json = JSON.stringify(out);
-    expect(json, "remote image url silently dropped").toContain("a.png");
+    expect(out.messages[0].content[1]).toEqual({ type: "image_url", image_url: { url: "https://x.com/a.png" } });
   });
 
   // claude-to-openai.js:128 switch — missing thinking/redacted_thinking case
@@ -35,10 +32,14 @@ describe("bug: Claude → OpenAI bridge data loss", () => {
     expect(json, "thinking content lost via OpenAI bridge").toContain("secret reasoning");
   });
 
-  // claude-to-openai.js:155-173 — tool_result image block dropped (text only)
-  // KNOWN BUG
-  // Fixed in f4f06f29 ("keep tool-result images"): now a regression test.
-  it("tool_result with image block is not turned into raw JSON / dropped", () => {
+  it("preserves tool_choice none on the reverse path", () => {
+    const out = T(FORMATS.CLAUDE, FORMATS.OPENAI, {
+      messages: [{ role: "user", content: "hi" }], tool_choice: { type: "none" },
+    });
+    expect(out.tool_choice).toBe("none");
+  });
+
+  it("places a remote tool image in the user turn after the successful tool result", () => {
     const out = T(FORMATS.CLAUDE, FORMATS.OPENAI, {
       messages: [
         { role: "assistant", content: [
@@ -46,19 +47,21 @@ describe("bug: Claude → OpenAI bridge data loss", () => {
         ] },
         { role: "user", content: [
           { type: "tool_result", tool_use_id: "call_1", content: [
-            { type: "image", source: { type: "base64", media_type: "image/png", data: "ZZZ" } },
+            { type: "image", source: { type: "url", url: "https://example.com/tool.png" } },
           ] },
         ] },
       ],
     });
     const toolMsg = out.messages.find((m) => m.role === "tool");
-    // Should keep the image; currently stringifies the whole array into raw JSON
-    expect(toolMsg?.content, "image in tool_result lost").not.toMatch(/^\[/);
+    expect(toolMsg.content).toBe("");
+    expect(toolMsg).not.toHaveProperty("is_error");
+    expect(out.messages.at(-1)).toMatchObject({ role: "user", content: [
+      { type: "text", text: expect.stringContaining("call_1") },
+      { type: "image_url", image_url: { url: "https://example.com/tool.png" } },
+    ] });
   });
 
-  // claude-to-openai.js:155-173 — is_error lost
-  // KNOWN BUG
-  it.fails("tool_result is_error flag is preserved", () => {
+  it("tool_result is_error flag is preserved", () => {
     const out = T(FORMATS.CLAUDE, FORMATS.OPENAI, {
       messages: [
         { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "f", input: {} }] },
@@ -67,8 +70,9 @@ describe("bug: Claude → OpenAI bridge data loss", () => {
         ] },
       ],
     });
-    const json = JSON.stringify(out);
-    expect(json, "is_error dropped → model can't see tool failure").toContain("is_error");
+    expect(out.messages.find(m => m.role === "tool")).toMatchObject({
+      tool_call_id: "call_1", content: "boom", is_error: true,
+    });
   });
 
   // claude-to-openai.js:24-27 — system array only takes .text, drops cache_control/non-text

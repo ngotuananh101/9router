@@ -1,6 +1,6 @@
 // Real Claude Code CLI requests (Claude format) → non-Claude provider via OpenAI bridge.
 // Focuses on context components a real CLI sends: system arrays w/ cache_control, thinking
-// signatures, tool_result with images, audio. KNOWN BUG = it.fails (source file:line in comments).
+// signatures, tool_result with images, audio.
 import { describe, it, expect } from "vitest";
 import "./registerAll.js";
 import { translateRequest } from "../../open-sse/translator/index.js";
@@ -39,10 +39,8 @@ describe("Claude Code CLI context → OpenAI", () => {
     expect(JSON.stringify(out)).toContain("step-by-step plan");
   });
 
-  // claude-to-openai.js:128 — redacted_thinking also dropped
-  // KNOWN BUG
-  it.fails("redacted_thinking block is not silently dropped", () => {
-    const out = T(FORMATS.CLAUDE, FORMATS.OPENAI, {
+  it("keeps opaque thinking on Claude history and out of foreign provider requests", () => {
+    const body = {
       messages: [
         { role: "assistant", content: [
           { type: "redacted_thinking", data: "ENCRYPTED_BLOB" },
@@ -50,13 +48,14 @@ describe("Claude Code CLI context → OpenAI", () => {
         ] },
         { role: "user", content: "go" },
       ],
-    });
-    expect(JSON.stringify(out)).toContain("ENCRYPTED_BLOB");
+    };
+    const native = T(FORMATS.CLAUDE, FORMATS.CLAUDE, structuredClone(body), "claude");
+    expect(native.messages[0].content[0]).toEqual(body.messages[0].content[0]);
+    const foreign = T(FORMATS.CLAUDE, FORMATS.OPENAI, structuredClone(body), "openai");
+    expect(JSON.stringify(foreign)).not.toContain("ENCRYPTED_BLOB");
+    expect(foreign.messages[0]).toEqual({ role: "assistant", content: "answer" });
   });
 
-  // claude-to-openai.js:155-173 — tool_result image block stringified into raw JSON
-  // KNOWN BUG
-  // Fixed in f4f06f29 ("keep tool-result images"): now a regression test.
   it("tool_result image block is preserved", () => {
     const out = T(FORMATS.CLAUDE, FORMATS.OPENAI, {
       messages: [
@@ -69,7 +68,10 @@ describe("Claude Code CLI context → OpenAI", () => {
       ],
     });
     const tool = out.messages.find((m) => m.role === "tool");
-    expect(tool?.content, "image turned into raw JSON").not.toMatch(/^\[/);
+    expect(tool.content).toBe("");
+    expect(out.messages.at(-1).content).toContainEqual({
+      type: "image_url", image_url: { url: "data:image/png;base64,IMG" },
+    });
   });
 
   it("forwards Claude output_config.effort to CommandCode params.reasoning_effort", () => {

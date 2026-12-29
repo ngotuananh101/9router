@@ -9,7 +9,9 @@
 import { register } from "../index.js";
 import { FORMATS } from "../formats.js";
 import { ROLE, OPENAI_BLOCK, CLAUDE_BLOCK } from "../schema/index.js";
-import { DEFAULT_MIN_TOKENS } from "../../config/runtimeConfig.js";
+import { IMAGE_UNAVAILABLE } from "../../config/mediaConfig.js";
+import { requestedMaxTokens } from "../formats/maxTokens.js";
+import { parseDataUri } from "../concerns/image.js";
 
 function extractContent(content) {
   if (typeof content === "string") return content;
@@ -104,12 +106,20 @@ function convertMessages(messages) {
     if (msg.role === ROLE.USER || msg.role === ROLE.ASSISTANT) {
       if (msg.role === ROLE.USER && Array.isArray(msg.content)) {
         const parts = [];
+        const images = [];
         for (const block of msg.content) {
           if (!block || typeof block !== "object") continue;
           if (block.type === CLAUDE_BLOCK.TEXT) {
             if (typeof block.text === "string") {
               parts.push(block.text || "");
             }
+            continue;
+          }
+          if (block.type === OPENAI_BLOCK.IMAGE_URL) {
+            const url = typeof block.image_url === "string" ? block.image_url : block.image_url?.url;
+            const image = parseDataUri(url);
+            if (image?.mimeType.startsWith("image/")) images.push(image);
+            else parts.push(IMAGE_UNAVAILABLE);
             continue;
           }
           if (block.type === CLAUDE_BLOCK.TOOL_RESULT) {
@@ -123,7 +133,9 @@ function convertMessages(messages) {
           }
         }
         const joined = parts.filter(Boolean).join("\n");
-        if (joined) result.push({ role: ROLE.USER, content: joined });
+        if (joined || images.length) {
+          result.push({ role: ROLE.USER, content: joined, ...(images.length && { images }) });
+        }
         continue;
       }
 
@@ -173,12 +185,13 @@ export function openaiToCursorRequest(model, body, stream, credentials) {
   const messages = convertMessages(body.messages || []);
 
   // Strip fields irrelevant to Cursor (OpenAI/Anthropic-specific)
-  const { user, metadata, tool_choice, stream_options, system, ...rest } = body;
+  const { user, metadata, tool_choice, stream_options, system, max_tokens, max_completion_tokens, ...rest } = body;
+  const limit = requestedMaxTokens(body);
 
   return {
     ...rest,
     messages,
-    max_tokens: DEFAULT_MIN_TOKENS
+    ...(limit && { max_tokens: limit })
   };
 }
 

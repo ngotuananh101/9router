@@ -1,6 +1,11 @@
 // OpenAI → Kiro (AWS CodeWhisperer) request translation.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import "./registerAll.js";
+import { prefetchRemoteImages } from "../../open-sse/translator/concerns/prefetch.js";
+vi.mock("../../open-sse/translator/concerns/image.js", async (original) => ({
+  ...await original(),
+  fetchImageAsBase64: vi.fn(async () => ({ mimeType: "image/png", url: "data:image/png;base64,QUJD" })),
+}));
 import { translateRequest } from "../../open-sse/translator/index.js";
 import { FORMATS } from "../../open-sse/translator/formats.js";
 
@@ -48,23 +53,21 @@ describe("OpenAI → Kiro", () => {
     ).not.toThrow();
   });
 
-  // openai-to-kiro.js:309 — maxTokens hardcoded to 32000, ignores body.max_tokens
-  // KNOWN BUG
-  it.fails("respects client max_tokens", () => {
+  it("respects client max_tokens", () => {
     const out = O2K({ max_tokens: 100, messages: [{ role: "user", content: "hi" }] });
     expect(out.inferenceConfig?.maxTokens, "client max_tokens ignored").toBe(100);
   });
 
-  // openai-to-kiro.js:132-134 — remote http image becomes "[Image: url]" text (lost)
-  // KNOWN BUG
-  it.fails("remote image url is preserved as an image, not text", () => {
-    const out = O2K({
+  it.each(["https://x.com/p.png", { url: "https://x.com/p.png" }])("embeds prefetched remote image %j", async (image_url) => {
+    const body = {
       messages: [{ role: "user", content: [
         { type: "text", text: "see" },
-        { type: "image_url", image_url: { url: "https://x.com/p.png" } },
+        { type: "image_url", image_url },
       ] }],
-    });
-    const content = out.conversationState?.currentMessage?.userInputMessage?.content || "";
-    expect(content, "remote image flattened to text").not.toContain("[Image:");
+    };
+    expect(await prefetchRemoteImages(body, FORMATS.OPENAI, FORMATS.KIRO)).toBe(1);
+    const msg = O2K(body).conversationState.currentMessage.userInputMessage;
+    expect(msg.content).not.toContain("[Image:");
+    expect(msg.images).toEqual([{ format: "png", source: { bytes: "QUJD" } }]);
   });
 });

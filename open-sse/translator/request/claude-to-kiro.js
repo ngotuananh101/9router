@@ -16,6 +16,8 @@
  * buildKiroPayload.
  */
 import { register } from "../index.js";
+import { requestedMaxTokens } from "../formats/maxTokens.js";
+import { DEFAULT_MIN_TOKENS } from "../../config/runtimeConfig.js";
 import { FORMATS } from "../formats.js";
 import { applyKiroSessionReplay } from "../../utils/kiroSessionReplay.js";
 import { resolveContinuationId, resolveSessionIdentity } from "../../utils/sessionManager.js";
@@ -231,7 +233,7 @@ function extractClaudeSystemText(system) {
 export function claudeToKiroRequest(model, body, stream, credentials) {
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const tools = Array.isArray(body.tools) ? body.tools : [];
-  const maxTokens = body.max_tokens || 32000;
+  const maxTokens = requestedMaxTokens(body) ?? DEFAULT_MIN_TOKENS;
   const temperature = body.temperature;
   const topP = body.top_p;
 

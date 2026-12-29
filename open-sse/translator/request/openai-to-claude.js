@@ -14,7 +14,8 @@ import { getCapabilitiesForModel } from "../../providers/capabilities.js";
 const CLAUDE_OAUTH_TOOL_PREFIX = "";
 
 // Convert OpenAI request to Claude format
-export function openaiToClaudeRequest(model, body, stream) {
+export function openaiToClaudeRequest(model, body, stream, credentials, { provider } = {}) {
+  const compatible = provider?.startsWith("anthropic-compatible-");
   // Tool name mapping for Claude OAuth (capitalizedName → originalName)
   const toolNameMap = new Map();
   // Cap max_tokens at the model's real output ceiling (e.g. Opus 4.8 = 128000),
@@ -64,7 +65,7 @@ export function openaiToClaudeRequest(model, body, stream) {
 
     for (const msg of nonSystemMessages) {
       const newRole = (msg.role === ROLE.USER || msg.role === ROLE.TOOL) ? ROLE.USER : ROLE.ASSISTANT;
-      const blocks = getContentBlocksFromMessage(msg, toolNameMap);
+      const blocks = getContentBlocksFromMessage(msg, compatible);
       const hasToolUse = blocks.some(b => b.type === CLAUDE_BLOCK.TOOL_USE);
       const hasToolResult = blocks.some(b => b.type === CLAUDE_BLOCK.TOOL_RESULT);
 
@@ -133,18 +134,12 @@ Respond ONLY with the JSON object, no other text.`);
     }
   }
 
-  // System with Claude Code prompt and cache_control
-  const claudeCodePrompt = { type: CLAUDE_BLOCK.TEXT, text: CLAUDE_SYSTEM_PROMPT };
-
-  if (systemParts.length > 0) {
-    const systemText = systemParts.join("\n");
-    result.system = [
-      claudeCodePrompt,
-      { type: CLAUDE_BLOCK.TEXT, text: systemText, cache_control: { type: "ephemeral", ttl: "1h" } }
-    ];
-  } else {
-    result.system = [claudeCodePrompt];
+  // Custom Messages endpoints should receive only the caller's instructions.
+  const system = compatible ? [] : [{ type: CLAUDE_BLOCK.TEXT, text: CLAUDE_SYSTEM_PROMPT }];
+  if (systemParts.length) {
+    system.push({ type: CLAUDE_BLOCK.TEXT, text: systemParts.join("\n"), cache_control: { type: "ephemeral", ttl: "1h" } });
   }
+  if (system.length) result.system = system;
 
   // Tools - convert from OpenAI format to Claude format with prefix for OAuth
   if (body.tools && Array.isArray(body.tools)) {
@@ -251,7 +246,7 @@ function buildToolResultBlock(toolUseId, content, source) {
 }
 
 // Get content blocks from single message
-function getContentBlocksFromMessage(msg, toolNameMap = new Map()) {
+function getContentBlocksFromMessage(msg, compatible) {
   const blocks = [];
 
   if (msg.role === ROLE.TOOL) {
@@ -283,6 +278,10 @@ function getContentBlocksFromMessage(msg, toolNameMap = new Map()) {
           }
         } else if (part.type === OPENAI_BLOCK.IMAGE && part.source) {
           blocks.push({ type: CLAUDE_BLOCK.IMAGE, source: part.source });
+        } else if (compatible && part.type === OPENAI_BLOCK.INPUT_AUDIO && part.input_audio?.data) {
+          // The capability filter runs before translation. Preserve this extension
+          // only on custom endpoints, never on native Anthropic requests.
+          blocks.push({ type: OPENAI_BLOCK.INPUT_AUDIO, input_audio: part.input_audio });
         } else if (part.type === OPENAI_BLOCK.FILE && part.file) {
           // OpenAI file block -> Claude document (PDF only; Claude rejects other mimes).
           const fileData = part.file.file_data;
@@ -297,6 +296,11 @@ function getContentBlocksFromMessage(msg, toolNameMap = new Map()) {
       }
     }
   } else if (msg.role === ROLE.ASSISTANT) {
+    const hasThinking = Array.isArray(msg.content) && msg.content.some(part =>
+      part?.type === CLAUDE_BLOCK.THINKING || part?.type === CLAUDE_BLOCK.REDACTED_THINKING);
+    if (compatible && !hasThinking && typeof msg.reasoning_content === "string" && msg.reasoning_content.trim()) {
+      blocks.push({ type: CLAUDE_BLOCK.THINKING, thinking: msg.reasoning_content });
+    }
     if (Array.isArray(msg.content)) {
       for (const part of msg.content) {
         if (part.type === OPENAI_BLOCK.TEXT && part.text) {
@@ -348,7 +352,7 @@ function convertOpenAIToolChoice(choice) {
   // OpenAI string forms: "auto" | "none" | "required"
   if (typeof choice === "string") {
     if (choice === "required") return { type: "any" };
-    return { type: "auto" }; // "auto", "none", or anything unexpected
+    return { type: choice === "none" ? "none" : "auto" };
   }
 
   if (typeof choice === "object") {

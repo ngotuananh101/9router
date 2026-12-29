@@ -143,7 +143,7 @@ describe("openaiToClaudeRequest", () => {
 
     it("maps string tool_choice values", () => {
       expect(choiceOf("auto")).toEqual({ type: "auto" });
-      expect(choiceOf("none")).toEqual({ type: "auto" });
+      expect(choiceOf("none")).toEqual({ type: "none" });
       expect(choiceOf("required")).toEqual({ type: "any" });
     });
 
@@ -267,7 +267,11 @@ describe("openaiToClaudeResponse", () => {
     };
 
     const result = openaiToClaudeResponse(chunk, state);
-    const inputDelta = result.find(event => event.delta?.type === "input_json_delta");
+    expect(result.some(event => event.delta?.type === "input_json_delta")).toBe(false);
+    const finished = openaiToClaudeResponse({
+      ...chunk, choices: [{ delta: {}, finish_reason: "tool_calls" }],
+    }, state);
+    const inputDelta = finished.find(event => event.delta?.type === "input_json_delta");
 
     expect(inputDelta).toBeDefined();
     expect(JSON.parse(inputDelta.delta.partial_json)).toEqual({
