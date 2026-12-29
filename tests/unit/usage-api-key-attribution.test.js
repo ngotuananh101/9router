@@ -50,9 +50,9 @@ describe("Usage stats API key attribution", () => {
     expect(logs.join("\n")).not.toContain(entry.apiKey);
   });
 
-  it("keeps API keys with the same masked prefix in separate buckets", async () => {
+  it.each(["24h", "all"])("AUDIT-002: separates identically masked keys without exposing either key (%s)", async (period) => {
     const apiKeyA = "sk-machine-aaaaaa-11111111";
-    const apiKeyB = "sk-machine-bbbbbb-22222222";
+    const apiKeyB = "sk-machine-bbbbbb-11111111";
 
     await db.saveRequestUsage({
       provider: "openai",
@@ -74,10 +74,16 @@ describe("Usage stats API key attribution", () => {
       status: "ok",
     });
 
-    const stats = await db.getUsageStats("24h");
+    const stats = await db.getUsageStats(period);
+    expect(JSON.stringify(stats)).not.toContain(apiKeyA);
+    expect(JSON.stringify(stats)).not.toContain(apiKeyB);
     const apiKeyEntries = Object.values(stats.byApiKey);
 
     expect(apiKeyEntries).toHaveLength(2);
+    for (const entry of apiKeyEntries) {
+      expect(entry.apiKeyMasked).toBe("sk-machi***1111");
+      expect(entry.lastUsed).toMatch(/T\d\d:/);
+    }
 
     expect(
       apiKeyEntries

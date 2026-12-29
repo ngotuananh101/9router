@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "events";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
@@ -435,13 +436,23 @@ export async function getUsageStats(period = "all", keyId = null) {
   try { allApiKeys = await getApiKeys(); } catch (error) {
     if (keyId !== null) throw error;
   }
-  const apiKeyMap = {};
+  const apiKeyMap = Object.create(null);
   for (const k of allApiKeys) {
     if (k.key) apiKeyMap[k.key.trim()] = { name: k.name, id: k.id, createdAt: k.createdAt };
   }
 
   const selected = keyId === null ? null : allApiKeys.find((k) => k.id === keyId);
   if (keyId !== null && !selected?.key) return null;
+  // Persisted counters use the original key. Only expose public IDs or opaque
+  // fingerprints for deleted/unknown keys, even when display masks coincide.
+  function usageBucket(apiKey, model, provider) {
+    const key = typeof apiKey === "string" ? apiKey.trim() : "";
+    if (key && !apiKeyMap[key]?.id) {
+      apiKeyMap[key] = { ...apiKeyMap[key], id: createHash("sha256").update(key).digest("hex") };
+    }
+    const id = key ? apiKeyMap[key].id : "local-no-key";
+    return `${id}|${model}|${provider || "unknown"}`;
+  }
   const keyParams = selected ? [selected.key] : [];
   // Live pending/error state is global and cannot be attributed to one key.
   const pending = selected ? { byAccount: {}, byModel: {} } : pendingRequests;
@@ -559,7 +570,7 @@ export async function getUsageStats(period = "all", keyId = null) {
         if (dateKey > (stats.byAccount[accountKey].lastUsed || "")) stats.byAccount[accountKey].lastUsed = dateKey;
       }
 
-      for (const [akKey, ak] of Object.entries(day.byApiKey || {})) {
+      for (const ak of Object.values(day.byApiKey || {})) {
         const rawModel = ak.rawModel || "";
         const provider = ak.provider || "";
         const providerDisplayName = providerNodeNameMap[provider] || provider;
@@ -568,6 +579,7 @@ export async function getUsageStats(period = "all", keyId = null) {
         const apiKeyMasked = maskApiKey(apiKeyVal);
         const keyName = keyInfo?.name || (apiKeyVal ? (apiKeyMasked || apiKeyVal.slice(0, 8) + "...") : "Local (No API Key)");
         const apiKeyKey = apiKeyMasked || "local-no-key";
+        const akKey = usageBucket(apiKeyVal, rawModel, provider);
         if (!stats.byApiKey[akKey]) {
           stats.byApiKey[akKey] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0, rawModel, provider: providerDisplayName, apiKeyMasked, keyName, apiKeyKey, lastUsed: dateKey };
         }
@@ -620,9 +632,7 @@ export async function getUsageStats(period = "all", keyId = null) {
         if (stats.byAccount[accountKey] && new Date(ts) > new Date(stats.byAccount[accountKey].lastUsed)) stats.byAccount[accountKey].lastUsed = ts;
       }
 
-      const apiKeyKey = (e.apiKey && typeof e.apiKey === "string")
-        ? `${e.apiKey}|${e.model}|${e.provider || "unknown"}`
-        : "local-no-key";
+      const apiKeyKey = usageBucket(e.apiKey, e.model, e.provider);
       if (stats.byApiKey[apiKeyKey] && new Date(ts) > new Date(stats.byApiKey[apiKeyKey].lastUsed)) stats.byApiKey[apiKeyKey].lastUsed = ts;
 
       const endpoint = e.endpoint || "Unknown";
@@ -686,8 +696,7 @@ export async function getUsageStats(period = "all", keyId = null) {
         const keyInfo = apiKeyMap[apiKeyVal];
         const apiKeyMasked = maskApiKey(apiKeyVal);
         const keyName = keyInfo?.name || apiKeyMasked || r.apiKey.slice(0, 8) + "...";
-        // Filtered reports use the public ID. Preserve legacy buckets otherwise.
-        const akKey = `${selected?.id ?? r.apiKey}|${r.model}|${r.provider || "unknown"}`;
+        const akKey = usageBucket(apiKeyVal, r.model, r.provider);
         if (!stats.byApiKey[akKey]) {
           stats.byApiKey[akKey] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0, rawModel: r.model, provider: providerDisplayName, apiKeyMasked, keyName, apiKeyKey: apiKeyMasked, lastUsed: r.timestamp };
         }

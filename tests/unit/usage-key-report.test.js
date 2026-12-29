@@ -59,6 +59,10 @@ it.each(["today", "24h", "7d", "30d", "60d", "all"])("scopes summary and stats f
 it("preserves unfiltered dashboard totals", async () => {
   const data = await (await stats(request("period=24h"))).json();
   expect(data.totalRequests).toBe(4);
+  expect(JSON.stringify(data)).not.toContain("secret-key");
+  expect(Object.keys(data.byApiKey).sort()).toEqual([
+    "a|first|provider", "a|second|provider", "b|other|provider", "local-no-key",
+  ]);
 });
 
 it.each(["keyId=", "keyId=a&keyId=b", "period=invalid", "keyId=missing"])("rejects %s", async query => {
