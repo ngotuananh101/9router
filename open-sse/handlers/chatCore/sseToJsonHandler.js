@@ -1,6 +1,14 @@
 import { convertResponsesStreamToJson } from "../../transformer/streamToJsonConverter.js";
 import { restoreToolNames } from "../../utils/opencodeFingerprint.js";
 import { createErrorResult } from "../../utils/error.js";
+import { getResponseError, upstreamFailure } from "../../utils/clientRejection.js";
+import { isOpenAICompatible } from "../../services/provider.js";
+import { OPENAI_FINISH, RESPONSES_STATUS, RESPONSES_INCOMPLETE_REASON } from "../../translator/schema/finishReasons.js";
+
+const RESPONSES_INCOMPLETE_FINISH = {
+  [RESPONSES_INCOMPLETE_REASON.CONTENT_FILTER]: OPENAI_FINISH.CONTENT_FILTER,
+  [RESPONSES_INCOMPLETE_REASON.MAX_OUTPUT_TOKENS]: OPENAI_FINISH.LENGTH,
+};
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
 import { ResponsesJsonIdleTimeoutError } from "../../utils/responsesJsonIdleTimeout.js";
 import { FORMATS } from "../../translator/formats.js";
@@ -99,7 +107,8 @@ export function parseSSEToOpenAIResponse(rawSSE, fallbackModel) {
     if (!payload || payload === "[DONE]") continue;
     try {
       const chunk = JSON.parse(payload);
-      if (chunk?.error) streamError = chunk.error;
+      const error = getResponseError(chunk);
+      if (error) streamError = error;
       else chunks.push(chunk);
     } catch { /* ignore malformed lines */ }
   }
@@ -187,6 +196,13 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
   if (isCodexResponsesApi) {
     try {
       const jsonResponse = await convertResponsesStreamToJson(providerResponse.body);
+      const incompleteFinish = RESPONSES_INCOMPLETE_FINISH[jsonResponse.incomplete_details?.reason];
+      const incompleteIsSuccess = jsonResponse.status === RESPONSES_STATUS.INCOMPLETE && incompleteFinish;
+      if (jsonResponse.error || (jsonResponse.status !== RESPONSES_STATUS.COMPLETED && !incompleteIsSuccess)) {
+        const result = upstreamFailure(jsonResponse.error || "Incomplete upstream response", isOpenAICompatible(provider));
+        appendLog({ status: `FAILED ${result.status}` });
+        return result;
+      }
       if (onRequestSuccess) await onRequestSuccess();
 
       const usage = jsonResponse.usage || {};
@@ -256,8 +272,7 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
       } else {
         const message = { role: "assistant", content: textContent || (hasToolCalls ? null : "") };
         if (hasToolCalls) message.tool_calls = toolCalls;
-        const responseDone = jsonResponse.status === "completed" || jsonResponse.status === "done";
-        const finishReason = hasToolCalls ? "tool_calls" : (responseDone ? "stop" : (jsonResponse.status || "stop"));
+        const finishReason = hasToolCalls ? "tool_calls" : (incompleteFinish || "stop");
         finalResp = {
           id: jsonResponse.id || `chatcmpl-${Date.now()}`,
           object: "chat.completion",
@@ -293,14 +308,7 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
       // Qoder executor emits status 403 for billing envelopes). Preserve it so
       // the account loop locks/falls back on the right status instead of a
       // generic 502. Anything outside 400-599 still maps to 502.
-      const upstreamStatus = Number(parsed.error.status);
-      const status = Number.isInteger(upstreamStatus) && upstreamStatus >= 400 && upstreamStatus <= 599
-        ? upstreamStatus
-        : HTTP_STATUS.BAD_GATEWAY;
-      return createErrorResult(
-        status,
-        parsed.error.message || "Upstream SSE stream failed"
-      );
+      return upstreamFailure(parsed.error, isOpenAICompatible(provider));
     }
 
     if (onRequestSuccess) await onRequestSuccess();

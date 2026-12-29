@@ -13,6 +13,21 @@ export const ERROR_TYPES = {
   504: { type: "server_error", code: "gateway_timeout" }
 };
 
+// Explicit client-policy refusals only. A bare 401/403 may mean quota, model
+// permissions or an expired credential; it must not disable a whole node.
+export const CLIENT_REJECTED_CODE = "client_not_allowed";
+export const CLIENT_REJECTED_MESSAGE = "Upstream rejected this client. Use a supported client or API before re-enabling the provider.";
+export const CLIENT_REJECTION_CODES = new Set([
+  CLIENT_REJECTED_CODE, "invalid_client", "unsupported_client", "client_not_supported",
+  "outdated_client", "client_outdated", "client_version_too_old", "unsupported_client_version",
+  "invalid_client_version", "client_too_old",
+]);
+export const CLIENT_REJECTION_MESSAGES = [
+  /^(?:your |this |the )?client(?: version)? (?:is )?(?:invalid|not (?:allowed|supported)|unsupported|outdated|out of date|too old)\b/i,
+  /^(?:invalid|outdated|unsupported) client(?: version)?(?=[.,:;!]|$| or )/i,
+  /^本站 OpenAI 模型仅支持最新官方交互式编程客户端使用(?:，请升级客户端至最新版本后重试)?/,
+];
+
 // Default error messages per status code (client-facing)
 export const DEFAULT_ERROR_MESSAGES = {
   400: "Bad request",

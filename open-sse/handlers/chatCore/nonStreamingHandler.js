@@ -4,6 +4,8 @@ import { openAICompletionToClaudeMessage } from "../../translator/concerns/claud
 import { ollamaBodyToOpenAI } from "../../translator/response/ollama-to-openai.js";
 import { addBufferToUsage, filterUsageForFormat } from "../../utils/usageTracking.js";
 import { createErrorResult } from "../../utils/error.js";
+import { getResponseError, upstreamFailure } from "../../utils/clientRejection.js";
+import { isOpenAICompatible } from "../../services/provider.js";
 import { upstreamResponseHeaders } from "../../utils/upstreamHeaders.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
 import { parseSSEToOpenAIResponse } from "./sseToJsonHandler.js";
@@ -222,12 +224,9 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
       return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "Invalid SSE response for non-streaming request");
     }
     if (parsed.error) {
-      const upstreamStatus = Number(parsed.error.status);
-      const status = Number.isInteger(upstreamStatus) && upstreamStatus >= 400 && upstreamStatus <= 599
-        ? upstreamStatus
-        : HTTP_STATUS.BAD_GATEWAY;
-      appendLog({ status: `FAILED ${status}` });
-      return createErrorResult(status, parsed.error.message || "Upstream SSE stream failed");
+      const result = upstreamFailure(parsed.error, isOpenAICompatible(provider));
+      appendLog({ status: `FAILED ${result.status}` });
+      return result;
     }
     responseBody = parsed;
   } else {
@@ -246,6 +245,12 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
   responseBody = unwrapClineEnvelope(responseBody, provider);
 
   reqLogger.logProviderResponse(providerResponse.status, providerResponse.statusText, providerResponse.headers, responseBody);
+  const error = isOpenAICompatible(provider) && getResponseError(responseBody);
+  if (error) {
+    const result = upstreamFailure(error, true, "Upstream response failed");
+    appendLog({ status: `FAILED ${result.status}` });
+    return result;
+  }
   if (onRequestSuccess) {
     Promise.resolve()
       .then(onRequestSuccess)

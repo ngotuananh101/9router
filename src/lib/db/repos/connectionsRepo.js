@@ -169,6 +169,23 @@ export async function getProviderConnections(filter = {}) {
   return list;
 }
 
+// Same disabled state as the dashboard toggle, atomically for the whole node.
+// Leave credentials and connections already disabled by the user untouched.
+export async function disableProviderConnections(provider, reason) {
+  const db = await getAdapter();
+  const now = new Date().toISOString();
+  return db.transaction(() => {
+    const rows = db.all("SELECT * FROM providerConnections WHERE provider = ? AND isActive = 1", [provider]);
+    for (const row of rows) {
+      upsert(db, {
+        ...rowToConn(row), isActive: false, updatedAt: now,
+        testStatus: "unavailable", lastError: reason, lastErrorAt: now, errorCode: 403,
+      });
+    }
+    return rows.length;
+  });
+}
+
 export async function getProviderConnectionById(id) {
   const db = await getAdapter();
   const row = db.get(`SELECT * FROM providerConnections WHERE id = ?`, [id]);

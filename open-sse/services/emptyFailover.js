@@ -21,6 +21,7 @@ import { CLAUDE_EVENT, CLAUDE_DELTA, RESPONSES_EVENT, RESPONSES_EVENT_PREFIX } f
 import { toOpenAIFinish } from "../translator/concerns/finishReason.js";
 import { FORMATS } from "../translator/formats.js";
 import { EMPTY_PEEK_DEADLINE_MS } from "../config/runtimeConfig.js";
+import { CLIENT_REJECTED_CODE } from "../config/errorConfig.js";
 import { parseSSELine } from "../utils/streamHelpers.js";
 
 // OpenAI chat content test. A chunk counts as content only if it carries
@@ -111,6 +112,9 @@ function inspectResponsesEvent(obj) {
 export function inspectSSELine(line) {
   const parsed = parseSSELine(line.trimStart());
   if (!parsed || parsed.done) return { content: false, finishReason: null };
+  if ((parsed.error || parsed.response?.error)?.code === CLIENT_REJECTED_CODE) {
+    return { content: false, finishReason: CLIENT_REJECTED_CODE };
+  }
   if (typeof parsed.type === "string" && !Array.isArray(parsed.choices)) {
     return parsed.type.startsWith(RESPONSES_EVENT_PREFIX) ? inspectResponsesEvent(parsed) : inspectClaudeEvent(parsed);
   }
@@ -141,7 +145,7 @@ export function scanSSEBuffer(text, state = { sawContent: false, finishReason: n
 // prohibited-content). Everything else that finished empty is retryable.
 export function isNoRetryFinish(finishReason) {
   if (!finishReason) return false;
-  return NO_RETRY_EMPTY_FINISH.has(String(finishReason).toLowerCase());
+  return finishReason === CLIENT_REJECTED_CODE || NO_RETRY_EMPTY_FINISH.has(String(finishReason).toLowerCase());
 }
 
 // Peek a streaming Response body: read frames until the first content frame (→ "content"),

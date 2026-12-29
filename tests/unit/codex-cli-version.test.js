@@ -78,13 +78,13 @@ describe("codexCliVersion", () => {
       "User-Agent": "codex_cli_rs/0.177.1",
       version: "0.177.1",
       originator: "codex_cli_rs",
-      "X-Other": "claude-cli/1.2.3",
+      "X-Other": "codex_cli_rs/0.177.1",
     });
 
     expect(out["User-Agent"]).toBe("codex_cli_rs/9.9.9");
     expect(out.version).toBe("9.9.9");
     expect(out.originator).toBe("codex_cli_rs");
-    expect(out["X-Other"]).toBe("claude-cli/1.2.3");
+    expect(out["X-Other"]).toBe("codex_cli_rs/0.177.1");
   });
 
   it("leaves non-version `version` values alone", async () => {
@@ -121,6 +121,23 @@ describe("proxyAwareFetch rewrites a stale stored Codex preset", () => {
       server.listen(0, "127.0.0.1", () => resolve(server));
     });
   }
+
+  it("does not use a trace header to select a CLI or rewrite an unrelated version", async () => {
+    vi.stubEnv("CODEX_CLI_VERSION", "9.9.9");
+    vi.stubEnv("CLAUDE_CLI_VERSION", "8.8.8");
+    vi.resetModules();
+    const server = await listenOnce((req, res) => res.end(JSON.stringify(req.headers)));
+    try {
+      const { proxyAwareFetch } = await import("../../open-sse/utils/proxyFetch.js");
+      const trace = "codex_cli_rs/0.167.1 claude-cli/2.1.0";
+      const response = await proxyAwareFetch(`http://127.0.0.1:${server.address().port}/`, {
+        headers: { "User-Agent": "test-app", "X-Trace": trace, Version: "1.0.0" },
+      });
+      expect(await response.json()).toMatchObject({ "x-trace": trace, version: "1.0.0" });
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
 
   it("sends the live version, not the 0.167.1 stored in an old node", async () => {
     vi.stubEnv("CODEX_CLI_VERSION", "0.177.4");

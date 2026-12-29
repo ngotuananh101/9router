@@ -75,21 +75,22 @@ export function applyCodexCliVersion(headers) {
   if (!headers) return headers;
   const v = getCodexCliVersion();
   if (!VERSION_RE.test(v)) return headers;
-  const fix = (val) => (typeof val === "string" ? val.replace(UA_RE, `codex_cli_rs/${v}`) : val);
-  const fixVersion = (name, val) =>
-    typeof val === "string" && String(name).toLowerCase() === VERSION_HEADER && VERSION_RE.test(val.trim())
-      ? v
-      : val;
+  const fix = (name, value) => {
+    if (typeof value !== "string") return value;
+    const key = String(name).toLowerCase();
+    if (key === "user-agent") return value.replace(UA_RE, `codex_cli_rs/${v}`);
+    return key === VERSION_HEADER && VERSION_RE.test(value.trim()) ? v : value;
+  };
 
   if (typeof Headers !== "undefined" && headers instanceof Headers) {
     const out = new Headers(headers);
-    for (const [k, val] of headers.entries()) out.set(k, fix(fixVersion(k, val)));
+    for (const [k, val] of headers.entries()) out.set(k, fix(k, val));
     return out;
   }
   if (Array.isArray(headers)) {
-    return headers.map(([k, val]) => [k, fix(fixVersion(k, val))]);
+    return headers.map(([k, val]) => [k, fix(k, val)]);
   }
   const out = {};
-  for (const [k, val] of Object.entries(headers)) out[k] = fix(fixVersion(k, val));
+  for (const [k, val] of Object.entries(headers)) out[k] = fix(k, val);
   return out;
 }

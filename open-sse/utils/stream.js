@@ -59,6 +59,7 @@ export function createSSEStream(options = {}) {
     body = null,
     onStreamComplete = null,
     onTerminal = null,
+    onUpstreamEvent = null,
     apiKey = null,
     credentials = null
   } = options;
@@ -95,6 +96,7 @@ export function createSSEStream(options = {}) {
 
   // Track Responses API event framing for same-format passthrough (codex)
   let currentOpenAIResponsesEvent = null;
+  let pendingEventLine = "";
   let openAIResponsesTerminalSeen = false;
   let openAIResponsesDoneSent = false;
   let streamDoneSent = false;  // track duplicate [DONE] across transform + flush
@@ -137,6 +139,16 @@ export function createSSEStream(options = {}) {
     }
   };
 
+  // A policy/error hook returns terminal bytes only for a failed event. Wait
+  // for its side effects before releasing the error, even on early disconnect.
+  const failStream = async (terminal, controller, atEof = false) => {
+    if (completionFlushTimer) clearTimeout(completionFlushTimer);
+    finalized = true;
+    onTerminal?.();
+    controller.enqueue(await terminal);
+    if (!atEof) controller.terminate();
+  };
+
   // Emit the deferred response.completed now — at [DONE], or when the watchdog
   // below gives up on a usage trailer that never arrives.
   const flushPendingCompletion = (controller) => {
@@ -171,9 +183,20 @@ export function createSSEStream(options = {}) {
           }
         }
 
-        // Capture Responses API event name to preserve framing in same-format passthrough
-        if (mode === STREAM_MODE.TRANSLATE && targetFormat === FORMATS.OPENAI_RESPONSES && trimmed.startsWith("event:")) {
+        // Capture the name before translation can turn an error into assistant text.
+        if ((onUpstreamEvent || (mode === STREAM_MODE.TRANSLATE && targetFormat === FORMATS.OPENAI_RESPONSES)) && trimmed.startsWith("event:")) {
           currentOpenAIResponsesEvent = trimmed.slice(6).trim();
+          // The error hook replaces the whole frame, including its event name.
+          if (onUpstreamEvent && mode === STREAM_MODE.PASSTHROUGH) {
+            pendingEventLine = line + "\n";
+            continue;
+          }
+        }
+        if (onUpstreamEvent && !trimmed) currentOpenAIResponsesEvent = null;
+        const upstream = onUpstreamEvent && trimmed.startsWith("data:") ? parseSSELine(trimmed, targetFormat) : null;
+        if (upstream) {
+          const terminal = onUpstreamEvent(upstream, currentOpenAIResponsesEvent || upstream.type);
+          if (terminal) return failStream(terminal, controller);
         }
 
         // Passthrough mode: normalize and forward
@@ -190,7 +213,7 @@ export function createSSEStream(options = {}) {
 
           if (trimmed.startsWith("data:") && trimmed.slice(5).trim() !== "[DONE]") {
             try {
-              let parsed = JSON.parse(trimmed.slice(5).trim());
+              let parsed = upstream || JSON.parse(trimmed.slice(5).trim());
 
               const idFixed = fixInvalidId(parsed);
 
@@ -317,6 +340,10 @@ export function createSSEStream(options = {}) {
             }
           }
 
+          if (pendingEventLine && (trimmed.startsWith("data:") || !trimmed)) {
+            output = pendingEventLine + output;
+            pendingEventLine = "";
+          }
           reqLogger?.appendConvertedChunk?.(output);
           controller.enqueue(sharedEncoder.encode(output));
           // Responses clients (codex CLI) close on response.completed instead of [DONE]
@@ -327,7 +354,7 @@ export function createSSEStream(options = {}) {
         // Translate mode
         if (!trimmed) continue;
 
-        const parsed = parseSSELine(trimmed, targetFormat);
+        const parsed = upstream || parseSSELine(trimmed, targetFormat);
         if (!parsed) continue;
 
         // Responses API same-format passthrough: preserve event framing + track terminal state
@@ -491,6 +518,11 @@ export function createSSEStream(options = {}) {
       try {
         const remaining = decoder.decode();
         if (remaining) buffer += remaining;
+        if (onUpstreamEvent && buffer.trim().startsWith("data:")) {
+          const last = parseSSELine(buffer.trim(), targetFormat);
+          const terminal = last && onUpstreamEvent(last, currentOpenAIResponsesEvent || last.type);
+          if (terminal) return failStream(terminal, controller, true);
+        }
 
         if (mode === STREAM_MODE.PASSTHROUGH) {
           // An unterminated trailing "data: [DONE]" is the upstream sentinel: don't
@@ -503,6 +535,7 @@ export function createSSEStream(options = {}) {
             if (buffer.startsWith("data:") && !buffer.startsWith("data: ")) {
               output = "data: " + buffer.slice(5);
             }
+            output = pendingEventLine + output;
             reqLogger?.appendConvertedChunk?.(output);
             controller.enqueue(sharedEncoder.encode(output));
           }
@@ -603,8 +636,9 @@ export function createSSEStream(options = {}) {
   });
 }
 
-export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, customToolNames = null, credentials = null, onTerminal = null) {
+export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, customToolNames = null, credentials = null, onTerminal = null, onUpstreamEvent = null) {
   return createSSEStream({
+    onUpstreamEvent,
     mode: STREAM_MODE.TRANSLATE,
     targetFormat,
     sourceFormat,
@@ -622,8 +656,9 @@ export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, p
   });
 }
 
-export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, toolNameMap = null, onTerminal = null) {
+export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, toolNameMap = null, onTerminal = null, onUpstreamEvent = null) {
   return createSSEStream({
+    onUpstreamEvent,
     mode: STREAM_MODE.PASSTHROUGH,
     provider,
     reqLogger,

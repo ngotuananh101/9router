@@ -13,17 +13,15 @@ import { ensureClaudeCliVersion, applyClaudeCliVersion } from "./claudeCliVersio
 import { ensureCodexCliVersion, applyCodexCliVersion } from "./codexCliVersion.js";
 
 const CLAUDE_UA_PROBE = /claude-cli\/\d/;
-function hasClaudeCliHeader(headers) {
-  if (!headers) return false;
-  const values = headers instanceof Headers ? [...headers.values()] : Array.isArray(headers) ? headers.map((h) => h[1]) : Object.values(headers);
-  return values.some((v) => typeof v === "string" && CLAUDE_UA_PROBE.test(v));
-}
-
 const CODEX_UA_PROBE = /codex_cli_rs\/\d/;
-function hasCodexCliHeader(headers) {
-  if (!headers) return false;
-  const values = headers instanceof Headers ? [...headers.values()] : Array.isArray(headers) ? headers.map((h) => h[1]) : Object.values(headers);
-  return values.some((v) => typeof v === "string" && CODEX_UA_PROBE.test(v));
+
+// A CLI token in a trace label must not trigger a version lookup or rewrite
+// the provider's own version header.
+function getUserAgent(headers) {
+  if (!headers) return "";
+  if (headers instanceof Headers) return headers.get("user-agent") || "";
+  const entries = Array.isArray(headers) ? headers : Object.entries(headers);
+  return entries.find(([name]) => String(name).toLowerCase() === "user-agent")?.[1] || "";
 }
 
 const proxyDispatchers = new Map();
@@ -492,13 +490,14 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   // Keep the spoofed Claude Code version current (new models require a minimum CLI version).
   // Refresh in the background: the request uses the version already known, so an
   // unreachable npm registry can never add latency to the chat path.
-  if (hasClaudeCliHeader(options?.headers)) {
+  const userAgent = getUserAgent(options?.headers);
+  if (CLAUDE_UA_PROBE.test(userAgent)) {
     void ensureClaudeCliVersion(rawFetch);
     options = { ...options, headers: applyClaudeCliVersion(options.headers) };
   }
   // Same for the Codex identity: gateways gate on the newest Codex CLI, and a
   // node stores the preset at switch-on time, so the stored version goes stale.
-  if (hasCodexCliHeader(options?.headers)) {
+  if (CODEX_UA_PROBE.test(userAgent)) {
     void ensureCodexCliVersion(rawFetch);
     options = { ...options, headers: applyCodexCliVersion(options.headers) };
   }

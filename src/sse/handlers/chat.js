@@ -9,7 +9,8 @@ import {
 } from "../services/auth.js";
 import { handleAntigravityQuotaError, clearAntigravityStrikes } from "../services/antigravityQuota.js";
 import { getSettings } from "@/lib/localDb";
-import { getCombos } from "@/lib/db/index.js";
+import { disableProviderConnections, getCombos } from "@/lib/db/index.js";
+import { CLIENT_REJECTED_MESSAGE } from "open-sse/config/errorConfig.js";
 import { getModelInfo, getComboModels } from "../services/model.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
 import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
@@ -356,7 +357,19 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
     const { active, presets } = chatSettings.customPromptConfig || {};
     const promptPreset = chatSettings.customPromptEnabled && presets?.find(p => p.name === active);
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
+    // A late SSE refusal arrives after handleChatCore has returned its Response.
+    // Persist the same shutdown for that path and for ordinary HTTP failures.
+    const onClientRejected = async () => {
+      try {
+        const count = await disableProviderConnections(provider, CLIENT_REJECTED_MESSAGE);
+        log.warn("AUTH", `${provider} rejected the client; disabled ${count} connections`);
+      } catch {
+        // Never let a persistence failure turn a refusal into an account retry.
+        log.error("AUTH", `Could not disable ${provider} after client rejection; disable it manually`);
+      }
+    };
     const result = await handleChatCore({
+      onClientRejected,
       body: { ...body, model: `${provider}/${model}` },
       modelInfo: { provider, model },
       accountChanged: excludeConnectionIds.size > 0,
@@ -406,6 +419,10 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
     });
 
     if (result.success) return result.response;
+    if (result.clientRejected) {
+      await onClientRejected();
+      return result.response;
+    }
 
     // A request-scoped Claude failure (model-level 429, entitlement refusal,
     // transport error) belongs to this request. Rotating accounts or cooling

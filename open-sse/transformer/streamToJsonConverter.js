@@ -5,6 +5,8 @@
  */
 
 import { readResponsesJsonChunk } from "../utils/responsesJsonIdleTimeout.js";
+import { getResponseError } from "../utils/clientRejection.js";
+import { RESPONSES_STATUS } from "../translator/schema/finishReasons.js";
 
 /**
  * Process a single SSE message and update state accordingly.
@@ -13,31 +15,32 @@ function processSSEMessage(msg, state) {
   if (!msg.trim()) return;
 
   const eventMatch = msg.match(/^event:\s*(.+)$/m);
-  const dataMatch = msg.match(/^data:\s*(.+)$/m);
-  if (!eventMatch || !dataMatch) return;
-
-  const eventType = eventMatch[1].trim();
-  const dataStr = dataMatch[1].trim();
-  if (dataStr === "[DONE]") return;
+  const dataStr = msg.split(/\r?\n/).filter(line => line.startsWith("data:"))
+    .map(line => line.slice(5).trimStart()).join("\n").trim();
+  if (!dataStr || dataStr === "[DONE]") return;
 
   let parsed;
   try { parsed = JSON.parse(dataStr); }
   catch { return; }
 
-  if (eventType === "response.created") {
+  const eventType = eventMatch?.[1].trim() || parsed?.type;
+  const error = getResponseError(parsed, eventType);
+  if (error) {
+    state.status = RESPONSES_STATUS.FAILED;
+    state.error = error;
+  } else if (eventType === "response.created") {
     state.responseId = parsed.response?.id || state.responseId;
     state.created = parsed.response?.created_at || state.created;
   } else if (eventType === "response.output_item.done") {
     state.items.set(parsed.output_index ?? 0, parsed.item);
-  } else if (eventType === "response.completed" || eventType === "response.done") {
-    state.status = "completed";
+  } else if (eventType === "response.completed" || eventType === "response.done" || eventType === "response.incomplete") {
+    state.status = eventType === "response.incomplete" ? RESPONSES_STATUS.INCOMPLETE : RESPONSES_STATUS.COMPLETED;
+    state.incompleteReason = parsed.response?.incomplete_details?.reason || null;
     if (parsed.response?.usage) {
       state.usage.input_tokens = parsed.response.usage.input_tokens || 0;
       state.usage.output_tokens = parsed.response.usage.output_tokens || 0;
       state.usage.total_tokens = parsed.response.usage.total_tokens || 0;
     }
-  } else if (eventType === "response.failed") {
-    state.status = "failed";
   }
 }
 
@@ -71,11 +74,18 @@ export async function convertResponsesStreamToJson(stream) {
       if (done) break;
 
       buffer += decoder.decode(value, { stream: true });
-      const messages = buffer.split("\n\n");
+      const messages = buffer.split(/\r?\n\r?\n/);
       buffer = messages.pop() || "";
 
       for (const msg of messages) {
         processSSEMessage(msg, state);
+        if (state.error) break;
+      }
+      if (state.error) {
+        // A refusal is terminal even if the provider leaves the socket open.
+        reader.cancel().catch(() => {});
+        buffer = "";
+        break;
       }
     }
 
@@ -98,7 +108,9 @@ export async function convertResponsesStreamToJson(stream) {
     id: state.responseId || `resp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     object: "response",
     created_at: state.created,
-    status: state.status || "completed",
+    status: state.status,
+    ...(state.error && { error: state.error }),
+    ...(state.incompleteReason && { incomplete_details: { reason: state.incompleteReason } }),
     output,
     usage: state.usage
   };

@@ -3,6 +3,7 @@
  */
 
 import { checkFallbackError, formatRetryAfter } from "./accountFallback.js";
+import { CLIENT_REJECTED_CODE } from "../config/errorConfig.js";
 import { classifyClaudeError } from "../utils/claudeCloaking.js";
 import { unavailableResponse } from "../utils/error.js";
 import { CAPABILITY_TIER, createCapabilityRanker } from "./capacityAdapter.js";
@@ -579,6 +580,7 @@ export async function handleComboChat({
       let retryAfter = null;
       try {
         const errorBody = await result.clone().json();
+        if (result.status === 403 && errorBody?.error?.code === CLIENT_REJECTED_CODE) return result;
         // Dispatch-time policy can reject a model this combo could not prefilter.
         if (result.status === 403 && errorBody?.error?.code === "model_disabled") {
           if (!requestScopedResult) requestScopedResult = result;

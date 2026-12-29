@@ -3,7 +3,9 @@ import { shouldRefreshCredentials } from "../services/oauthCredentialManager.js"
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
 import { dbg } from "../utils/debugLog.js";
 import { ANTHROPIC_API_VERSION, OPENAI_COMPAT_BASE, ANTHROPIC_COMPAT_BASE } from "../providers/shared.js";
-import { resolveOpenAICompatibleApiType } from "../services/provider.js";
+import { isOpenAICompatible, resolveOpenAICompatibleApiType } from "../services/provider.js";
+import { mergeCompatibleHeaders } from "../config/providerHeaders.js";
+import { httpClientRejectionMessage } from "../utils/clientRejection.js";
 
 /**
  * BaseExecutor - Base class for provider executors
@@ -128,9 +130,19 @@ export class BaseExecutor {
     for (let urlIndex = 0; urlIndex < fallbackCount; urlIndex++) {
       const url = this.buildUrl(model, stream, urlIndex, credentials);
       const transformedBody = this.transformRequest(model, body, stream, credentials);
-      const headers = this.buildHeaders(credentials, stream, url, model, transformedBody);
-      // User per-provider override wins over registry headers (blocked names filtered at the API)
-      if (providerOverrides?.headers) Object.assign(headers, providerOverrides.headers);
+      // Responses translation may force upstream SSE even for a JSON caller.
+      const compatible = isOpenAICompatible(this.provider);
+      const upstreamStream = compatible ? (transformedBody.stream ?? stream) : stream;
+      let headers = this.buildHeaders(credentials, upstreamStream, url, model, transformedBody);
+      if (compatible) {
+        headers = mergeCompatibleHeaders(headers, providerOverrides?.headers);
+        if (!headers) {
+          const response = new Response("Conflicting or invalid provider headers. Check custom headers and overrides.", { status: HTTP_STATUS.BAD_REQUEST });
+          return { response, url, headers: {}, transformedBody };
+        }
+      } else if (providerOverrides?.headers) {
+        Object.assign(headers, providerOverrides.headers);
+      }
 
       if (!retryAttemptsByUrl[urlIndex]) retryAttemptsByUrl[urlIndex] = 0;
 
@@ -169,6 +181,13 @@ export class BaseExecutor {
         const ct = response.headers?.get?.("content-type") || "";
         const cl = response.headers?.get?.("content-length") || "?";
         dbg("FETCH", `${this.provider.toUpperCase()} ← ${response.status} | ttft=${Date.now() - fetchT0}ms | ct=${ct} | cl=${cl}`);
+
+        // Some gateways wrap a client refusal in a retryable status. Only peek
+        // when we might resend; chatCore still needs the original error body.
+        if (compatible && !response.ok && (resolveRetryEntry(retryConfig[response.status]).attempts > retryAttemptsByUrl[urlIndex] || this.shouldRetry(response.status, urlIndex))) {
+          const errorBody = await response.clone().text().catch(() => "");
+          if (httpClientRejectionMessage(errorBody)) return { response, url, headers, transformedBody };
+        }
 
         // Subclass may veto any further retry/fallback (e.g. a per-request budget on
         // upstream 429s), in which case this response goes back to the caller as-is.
